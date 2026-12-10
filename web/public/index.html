@@ -26,7 +26,7 @@
   }
   html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; overscroll-behavior: none; }
   #term {
-    position: absolute; inset: 8px; outline: none;
+    position: absolute; inset: 4px; outline: none;
     font: var(--font-size)/1.25 var(--font-family);
     font-variant-ligatures: none;
     white-space: pre; cursor: text;
@@ -75,11 +75,20 @@
   @keyframes blink { 50% { visibility: hidden; } }
   #input { position: absolute; width: 1px; height: var(--ch); padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
   #measure { position: absolute; visibility: hidden; }
-  #status { position: fixed; right: 10px; bottom: 6px; color: #888; font: 12px system-ui; user-select: none; cursor: pointer; }
-  #status:hover { color: var(--fg); }
+  #status {
+    position: fixed; right: 8px; bottom: 4px; padding: 1px 6px;
+    color: #888; background: color-mix(in srgb, var(--bg) 88%, transparent);
+    font: 12px var(--font-family); user-select: none; cursor: pointer;
+    transition: opacity .2s ease;
+  }
+  #status::after { content: " [⚙\fe0e]"; opacity: .75; }
+  #status:empty::after { content: ""; }
+  #status.idle { opacity: 0; }
+  #status:hover, #status.open { opacity: 1; color: var(--fg); }
   #settings {
     position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 15;
-    display: grid; gap: .6em; width: min(38ch, calc(100vw - 2rem)); box-sizing: border-box;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: .6em;
+    width: min(40ch, calc(100vw - 2rem)); box-sizing: border-box;
     padding: 1em 2ch; border: 1px solid var(--fg);
     font: 13px/1.5 var(--font-family); color: var(--fg); background: var(--bg);
   }
@@ -87,10 +96,20 @@
   #settings h2 { margin: 0; font: inherit; font-weight: 700; }
   #settings label { display: flex; justify-content: space-between; align-items: center; gap: 2ch; white-space: nowrap; }
   #settings select, #settings input {
-    width: 20ch; min-width: 0; box-sizing: border-box; padding: 0 .5ch;
+    flex: 0 1 20ch; width: 20ch; min-width: 0; box-sizing: border-box; padding: 0 .5ch;
     border: 1px solid color-mix(in srgb, var(--fg) 50%, transparent); border-radius: 0;
     font: inherit; color: var(--fg); background: var(--bg);
   }
+  #settings select {
+    appearance: none; padding-right: 2.2ch;
+    background-image:
+      linear-gradient(45deg, transparent 50%, color-mix(in srgb, var(--fg) 75%, transparent) 50%),
+      linear-gradient(135deg, color-mix(in srgb, var(--fg) 75%, transparent) 50%, transparent 50%);
+    background-position: right calc(.65ch + 4px) center, right .65ch center;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+  #settings select:disabled { opacity: .5; cursor: not-allowed; }
   #settings select:focus-visible, #settings input:focus-visible { border-color: var(--fg); outline: none; }
   #settings .note { margin: 0; opacity: .6; }
   #settings .actions { display: flex; justify-content: flex-end; gap: 1ch; }

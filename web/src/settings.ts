@@ -90,6 +90,7 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
 
   const open = () => {
     settingsEl.hidden = false;
+    statusEl.classList.add('open');
     sync();
     void populate();
     themeSelect.focus();
@@ -97,6 +98,7 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
 
   const close = () => {
     settingsEl.hidden = true;
+    statusEl.classList.remove('open');
     const url = new URL(location.href);
     if (url.searchParams.has('settings')) {
       url.searchParams.delete('settings');

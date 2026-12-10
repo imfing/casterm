@@ -131,6 +131,14 @@ document.addEventListener('visibilitychange', () => {
 
 installInput({ copyText });
 
+let statusTimer: ReturnType<typeof setTimeout> | undefined;
+function setStatus(text: string, autoHide = false) {
+  statusEl.textContent = text;
+  clearTimeout(statusTimer);
+  statusEl.classList.remove('idle');
+  if (autoHide) statusTimer = setTimeout(() => statusEl.classList.add('idle'), 2000);
+}
+
 function refit(forceRender = false) {
   if (!vt.term) return;
   const [c, r] = measure();
@@ -145,7 +153,7 @@ function refit(forceRender = false) {
     if (gridChanged) buildRows();
     resize(c, r, pxw, pxh);
     send(encodeMode2048Resize());
-    if (attached()) statusEl.textContent = `${c}×${r}`;
+    if (attached()) setStatus(`${c}×${r}`, true);
     render(true);
   } else if (forceRender) {
     render(true);
@@ -186,12 +194,12 @@ window.addEventListener('resize', () => {
 });
 
 async function connect() {
-  statusEl.textContent = `${vt.cols}×${vt.rows}`;
+  setStatus(`${vt.cols}×${vt.rows}`, true);
   [lastPxw, lastPxh] = viewportPx();
   await openShell(vt.cols, vt.rows, lastPxw, lastPxh, queryCwd, write);
   onProgress('remove', 0);
   write(utf8.encode('\r\n\x1b[2m[process exited, reload for a new shell]\x1b[0m'));
-  statusEl.textContent = 'exited';
+  setStatus('exited');
 }
 
 const HINTS: Record<string, [string, string]> = {
@@ -204,9 +212,9 @@ function fail(err: Error) {
   const [what, how] = HINTS[err.message] ?? [err.message, 'Reload to try again.'];
   if (vt.term) {
     write(utf8.encode(`\x1b[1;31m✗ casterm: ${what}\x1b[0m\r\n  \x1b[2m${how}\x1b[0m\r\n`));
-    statusEl.textContent = '';
+    setStatus('');
   } else {
-    statusEl.textContent = `${what} ${how}`;
+    setStatus(`${what} ${how}`);
     statusEl.style.color = '#f66';
   }
 }
