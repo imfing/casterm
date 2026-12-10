@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -64,6 +65,7 @@ struct AppState {
     shell: ShellSpec,
     persist: bool,
     sessions: SessionStore,
+    next_session: AtomicU64,
     font_size: u16,
     theme: ThemeChoice,
     extra_hosts: Vec<String>,
@@ -225,6 +227,7 @@ pub async fn run(config: Config) -> Result<Server> {
         shell: shell.clone(),
         persist: config.persist,
         sessions: SessionStore::new(DRAIN_GRACE, REAP_GRACE),
+        next_session: AtomicU64::new(0),
         font_size: config.font_size,
         theme: config.theme,
         extra_hosts: config.extra_hosts,
@@ -360,6 +363,7 @@ async fn auth(
         return StatusCode::FORBIDDEN.into_response();
     }
     if !bool::from(token.as_bytes().ct_eq(app.token.as_bytes())) {
+        eprintln!("casterm: auth rejected (invalid token)");
         return (
             StatusCode::FORBIDDEN,
             [(header::CACHE_CONTROL, "no-store")],
@@ -618,8 +622,19 @@ async fn run_session(
         .await
         .context("spawn task panicked")??;
 
+    let id = app.next_session.fetch_add(1, Ordering::Relaxed) + 1;
+    eprintln!(
+        "casterm: session #{id} opened ({}x{})",
+        size.cols, size.rows
+    );
+
     let mut shutdown = app.shutdown_signal();
     let outcome = session_loop(sock, &mut pty, &mut shutdown).await;
+    match outcome {
+        Outcome::Exited(code) => eprintln!("casterm: session #{id} closed (exited, code={code})"),
+        Outcome::ClientGone => eprintln!("casterm: session #{id} closed (client disconnected)"),
+        Outcome::Shutdown => eprintln!("casterm: session #{id} closed (shutdown)"),
+    }
     close_ws(sock, outcome).await;
 
     pty.terminate(REAP_GRACE).await;
@@ -640,18 +655,49 @@ async fn run_persistent_session(
         .attach_or_spawn(sid, spec, size, after, app.shutdown_signal())
         .await?;
 
+    if !attached.reattached {
+        eprintln!(
+            "casterm: session {sid} created ({}x{})",
+            size.cols, size.rows
+        );
+    } else {
+        eprintln!(
+            "casterm: session {sid} attached ({}x{}, clients={}, replay={})",
+            size.cols,
+            size.rows,
+            attached.clients,
+            fmt_bytes(attached.replay.data.len())
+        );
+    }
+
     let mut shutdown = app.shutdown_signal();
     let outcome = persistent_session_loop(sock, &mut attached, &mut shutdown).await;
-    if matches!(outcome, Outcome::Exited) {
-        app.sessions.remove_if_exited(sid, &attached.session);
+    let session = attached.session.clone();
+    drop(attached);
+
+    match outcome {
+        Outcome::Exited(_) => app.sessions.remove_if_exited(sid, &session),
+        Outcome::ClientGone => {
+            let left = session.detach();
+            eprintln!("casterm: session {sid} detached (clients={left})");
+        }
+        Outcome::Shutdown => {}
     }
     close_ws(sock, outcome).await;
     Ok(())
 }
 
+fn fmt_bytes(n: usize) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else {
+        format!("{:.1} KiB", n as f64 / 1024.0)
+    }
+}
+
 async fn close_ws(sock: &mut WebSocket, outcome: Outcome) {
     match outcome {
-        Outcome::Exited => {
+        Outcome::Exited(_) => {
             let _ = sock
                 .send(Message::Close(Some(CloseFrame {
                     code: close_code::NORMAL,
@@ -701,7 +747,7 @@ async fn persistent_session_loop(
     }
 
     if attached.already_exited {
-        return Outcome::Exited;
+        return Outcome::Exited(0);
     }
 
     let input = attached.session.input();
@@ -717,7 +763,7 @@ async fn persistent_session_loop(
                         break outcome;
                     }
                 }
-                Some(SessionEvent::Exited) => break Outcome::Exited,
+                Some(SessionEvent::Exited) => break Outcome::Exited(0),
                 Some(SessionEvent::Shutdown) => break Outcome::Shutdown,
                 None => break Outcome::ClientGone,
             },
@@ -747,7 +793,7 @@ async fn persistent_session_loop(
 }
 
 enum Outcome {
-    Exited,
+    Exited(u32),
     ClientGone,
     Shutdown,
 }
@@ -760,14 +806,16 @@ async fn session_loop(
     let input = pty.input();
     let mut pending_input: Option<Bytes> = None;
     let (mut sink, mut stream) = socket.split();
-    let mut exited = false;
+    let mut exit_code: Option<u32> = None;
     let mut output_done = false;
     let drain_deadline = tokio::time::sleep(Duration::MAX);
     tokio::pin!(drain_deadline);
 
     loop {
-        if exited && output_done {
-            break Outcome::Exited;
+        if let Some(code) = exit_code
+            && output_done
+        {
+            break Outcome::Exited(code);
         }
         tokio::select! {
             () = stopped(shutdown) => break Outcome::Shutdown,
@@ -782,12 +830,12 @@ async fn session_loop(
                 None => output_done = true,
             },
 
-            _ = pty.exit.wait(), if !exited => {
-                exited = true;
+            code = pty.exit.wait(), if exit_code.is_none() => {
+                exit_code = Some(code);
                 drain_deadline.as_mut().reset(tokio::time::Instant::now() + DRAIN_GRACE);
             }
 
-            () = &mut drain_deadline, if exited && !output_done => {
+            () = &mut drain_deadline, if exit_code.is_some() && !output_done => {
                 output_done = true;
             }
 

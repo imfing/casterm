@@ -7,7 +7,7 @@ One self-contained binary: the Rust server embeds the TypeScript frontend, `ghos
 ```console
 $ casterm
 http://127.0.0.1:54321/auth/aB3d...
-shell: /bin/zsh in /Users/you/project, TERM=xterm-256color  (Ctrl+C to stop)
+casterm: shell /bin/zsh in /Users/you/project (TERM=xterm-256color; Ctrl+C to stop)
 ```
 
 Each tab gets a fresh shell in the current directory; closing or reloading the tab ends it unless `--persist` is enabled (which keeps shells alive in memory with a 256 KB replay buffer so reloads, dropped SSH tunnels, or a second tab on the same `/?s=<id>` URL reattach seamlessly).

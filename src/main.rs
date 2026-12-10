@@ -49,9 +49,9 @@ async fn run() -> ExitCode {
     }
 
     let mode = if persist { ", persist" } else { "" };
-    println!(
-        "{}\nshell: {} in {}, TERM={}{mode}  (Ctrl+C to stop)",
-        server.url,
+    println!("{}", server.url);
+    eprintln!(
+        "casterm: shell {} in {} (TERM={}{mode}; Ctrl+C to stop)",
         server.shell.display_command(),
         server.shell.cwd.display(),
         casterm::pty::TERM

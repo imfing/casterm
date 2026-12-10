@@ -152,6 +152,7 @@ pub struct PersistentSession {
 
 impl PersistentSession {
     fn spawn(
+        id: String,
         pty: PtySession,
         size: WinSize,
         drain_grace: Duration,
@@ -168,6 +169,7 @@ impl PersistentSession {
             clients: Vec::new(),
         }));
         let task = tokio::spawn(pump_session(
+            id,
             pty,
             ctrl_rx,
             state.clone(),
@@ -195,6 +197,13 @@ impl PersistentSession {
         self.state.lock().unwrap().exited
     }
 
+    /// Drops closed client handles and returns the remaining active client count.
+    pub fn detach(&self) -> usize {
+        let mut st = self.state.lock().unwrap();
+        st.clients.retain(|c| !c.is_closed());
+        st.clients.len()
+    }
+
     fn is_expired(&self) -> bool {
         let st = self.state.lock().unwrap();
         st.exited
@@ -204,8 +213,9 @@ impl PersistentSession {
 
     fn attach(self: &Arc<Self>, after: u64, size: WinSize, reattached: bool) -> AttachedSession {
         let (tx, rx) = mpsc::channel(CLIENT_QUEUE);
-        let (replay, already_exited, need_resize, need_sigwinch) = {
+        let (replay, already_exited, need_resize, need_sigwinch, clients) = {
             let mut st = self.state.lock().unwrap();
+            st.clients.retain(|c| !c.is_closed());
             let replay = st.ring.slice_after(after);
             let already_exited = st.exited;
             let need_resize = !already_exited && reattached && st.last_size != size;
@@ -216,7 +226,13 @@ impl PersistentSession {
             if !already_exited {
                 st.clients.push(tx);
             }
-            (replay, already_exited, need_resize, need_sigwinch)
+            (
+                replay,
+                already_exited,
+                need_resize,
+                need_sigwinch,
+                st.clients.len(),
+            )
         };
         if need_resize {
             let _ = self.ctrl.send(SessionControl::Resize(size));
@@ -229,6 +245,7 @@ impl PersistentSession {
             replay,
             already_exited,
             reattached,
+            clients,
         }
     }
 
@@ -243,6 +260,7 @@ pub struct AttachedSession {
     pub replay: ReplaySlice,
     pub already_exited: bool,
     pub reattached: bool,
+    pub clients: usize,
 }
 
 pub struct SessionStore {
@@ -270,7 +288,14 @@ impl SessionStore {
     ) -> Result<AttachedSession> {
         {
             let mut map = self.sessions.lock().unwrap();
-            map.retain(|_, s| !s.is_expired());
+            map.retain(|sid, s| {
+                if s.is_expired() {
+                    eprintln!("casterm: session {sid} expired");
+                    false
+                } else {
+                    true
+                }
+            });
             if let Some(existing) = map.get(id).cloned() {
                 return Ok(existing.attach(after, size, true));
             }
@@ -290,6 +315,7 @@ impl SessionStore {
                 Some(existing)
             } else {
                 let session = PersistentSession::spawn(
+                    id.to_owned(),
                     pty,
                     size,
                     self.drain_grace,
@@ -331,6 +357,7 @@ impl SessionStore {
 }
 
 async fn pump_session(
+    id: String,
     mut pty: PtySession,
     mut ctrl_rx: mpsc::UnboundedReceiver<SessionControl>,
     state: Arc<Mutex<SessionState>>,
@@ -338,13 +365,16 @@ async fn pump_session(
     reap_grace: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let mut exited = false;
+    let mut exit_code: Option<u32> = None;
     let mut output_done = false;
     let drain_deadline = tokio::time::sleep(Duration::MAX);
     tokio::pin!(drain_deadline);
 
     loop {
-        if exited && output_done {
+        if let Some(code) = exit_code
+            && output_done
+        {
+            eprintln!("casterm: session {id} exited (code={code})");
             let mut st = state.lock().unwrap();
             st.exited = true;
             st.exited_at = Some(Instant::now());
@@ -375,16 +405,16 @@ async fn pump_session(
                 None => output_done = true,
             },
 
-            _ = pty.exit.wait(), if !exited => {
-                exited = true;
+            code = pty.exit.wait(), if exit_code.is_none() => {
+                exit_code = Some(code);
                 drain_deadline.as_mut().reset(tokio::time::Instant::now() + drain_grace);
             }
 
-            () = &mut drain_deadline, if exited && !output_done => {
+            () = &mut drain_deadline, if exit_code.is_some() && !output_done => {
                 output_done = true;
             }
 
-            Some(ctrl) = ctrl_rx.recv(), if !exited => match ctrl {
+            Some(ctrl) = ctrl_rx.recv(), if exit_code.is_none() => match ctrl {
                 SessionControl::Resize(size) => {
                     state.lock().unwrap().last_size = size;
                     let _ = pty.resize(size);
