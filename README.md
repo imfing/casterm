@@ -1,0 +1,117 @@
+# casterm
+
+Your local shell in a browser tab, rendered directly by [libghostty-vt](https://github.com/ghostty-org/ghostty) (WebAssembly).
+
+One self-contained binary: the Rust server embeds the TypeScript frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono. It binds to `127.0.0.1` by default and guards sessions with a random per-run token.
+
+```console
+$ casterm
+http://127.0.0.1:54321/auth/aB3d...
+shell: /bin/zsh in /Users/you/project, TERM=xterm-256color  (Ctrl+C to stop)
+```
+
+Each tab gets a fresh shell in the current directory; closing or reloading the tab ends it. Run a multiplexer (`tmux`, `zellij`) inside for persistence.
+
+## Install
+
+**From a GitHub release.** Download the archive for your platform from [Releases](https://github.com/imfing/casterm/releases) (`casterm-<version>-<target>.tar.gz`, `.zip` on Windows), then:
+
+```sh
+tar -xzf casterm-<version>-<target>.tar.gz
+chmod +x casterm-<version>-<target>/casterm
+mv casterm-<version>-<target>/casterm ~/.local/bin/
+```
+
+**With Cargo** (Rust 1.88 or newer):
+
+```sh
+cargo install --git https://github.com/imfing/casterm
+```
+
+## Usage
+
+```sh
+casterm                        # login shell in a browser tab on a random free port
+casterm --port 3000            # fixed port
+casterm --host                 # listen on 0.0.0.0 (e.g. behind a container port mapping)
+casterm --no-browser           # print the URL without opening a browser
+casterm --theme auto           # follow the browser's light/dark setting
+casterm --theme dracula        # use a built-in theme or Ghostty theme file
+casterm --font-size 16         # font size in CSS pixels
+casterm -- htop                # run a command instead of the login shell
+```
+
+### Options
+
+```
+casterm [OPTIONS] [-- COMMAND [ARGS]...]
+```
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `-H, --host [ADDR]` | `127.0.0.1` | Listen address (bare `--host` means `0.0.0.0`) |
+| `-p, --port <PORT>` | `$PORT` or random free port | Listen port |
+| `--no-browser` | off | Do not open the browser automatically |
+| `--theme <NAME\|FILE>` | `ghostty` | Built-in theme, Ghostty theme file, `auto`, or `light:NAME,dark:NAME` |
+| `--font-size <PX>` | `14` | Font size in CSS pixels (`4`–`200`) |
+| `[COMMAND]...` | login shell | Command to run instead of the login shell |
+| `-h, --help` | | Print help (`--help` lists all built-in themes) |
+| `-V, --version` | | Print version and git commit |
+
+### Environment variables
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | random free port | Default listen port when `--port` is omitted |
+| `NO_BROWSER` | unset | `1` skips opening the browser |
+| `CASTERM_SHELL` | account login shell | Shell to spawn when no `COMMAND` is given |
+| `CASTERM_HOSTS` | none | Comma-separated extra allowed `Host` header values (e.g. reverse proxy) |
+
+### Remote host (SSH forwarding)
+
+```sh
+ssh <host> 'NO_BROWSER=1 nohup casterm --port 3000 > ~/casterm.log 2>&1 &'
+ssh <host> 'head -1 ~/casterm.log'          # prints /auth/<token> URL
+ssh -N -L 9000:127.0.0.1:3000 <host>        # then open http://127.0.0.1:9000/auth/<token>
+```
+
+## Themes
+
+`--theme` accepts any of the 22 built-in themes (`ghostty`, `ghostty-light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-day`, `one-dark`, `one-light`, `github-dark`, `github-light`, `github-dark-high-contrast`, `github-light-high-contrast`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest-dark`), a Ghostty theme file path, an installed Ghostty theme name, `auto`, or `light:NAME,dark:NAME`.
+
+You can also override a tab's theme in the URL query string (e.g. `/?theme=dracula`), or open the browser settings panel via `/?settings` (or by clicking the size indicator in the bottom-right corner) to adjust theme, font size, and cursor style per browser.
+
+## Security
+
+- **Loopback by default.** Binds to `127.0.0.1` and enforces a `Host` allowlist (`127.0.0.1`, `localhost`, `*.localhost`, `[::1]`, plus `CASTERM_HOSTS`) to block DNS rebinding.
+- **Per-run session cookie.** Opening `/auth/<token>` verifies the random 128-bit base64url token in constant time, sets a port-scoped `HttpOnly; SameSite=Strict` cookie, and redirects to `/`.
+- **Origin check.** WebSocket upgrades require a valid session cookie and an `Origin` matching `Host`.
+- **Non-loopback warning.** Passing `--host` (or a non-loopback address) skips the `Host` allowlist, making the token the only gate over plain HTTP; prefer `ssh -L` on untrusted networks.
+
+## Protocol
+
+`GET /auth/<token>` sets the session cookie and redirects (`303`) to `/`.
+
+`GET /ws?cols=<COLS>&rows=<ROWS>` opens one PTY per WebSocket connection (requires the session cookie):
+
+1. Binary frames carry raw PTY bytes in both directions.
+2. Text frames `"<COLS> <ROWS>"` resize the PTY.
+
+## Development
+
+```sh
+make dev            # debug build (reads web/public from disk on reload)
+make check          # tsc, oxlint, cargo fmt, clippy
+make test           # frontend + Rust test suites
+make build          # release binary in target/release/casterm
+make install        # install release binary to ~/.local/bin
+make wasm           # fetch latest nightly ghostty-vt.wasm
+make fonts          # rebuild assets/fonts/*.woff2
+```
+
+## License
+
+Apache-2.0. Embedded third-party assets carry their own licenses:
+
+- `libghostty-vt` (`ghostty-vt.wasm`): MIT (`web/public/LICENSE-ghostty.txt`)
+- Ioskeley Mono Term Nerd Font Mono: OFL-1.1 / MIT (`assets/fonts/LICENSE.txt`)

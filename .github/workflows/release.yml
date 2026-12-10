@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Manual runs upload artifacts without creating a release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Bundled rust-lld and musl CRT produce static binaries without a C toolchain.
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Version from Cargo.toml (must match the tag)
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, smoke: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, smoke: false }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, smoke: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, smoke: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, smoke: true }
+    env:
+      NAME: casterm-${{ needs.meta.outputs.version }}-${{ matrix.target }}
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Smoke test
+        if: matrix.smoke
+        shell: bash
+        run: |
+          "target/$TARGET/release/casterm$EXE" --version
+          "target/$TARGET/release/casterm$EXE" --version | grep -q "^casterm ${{ needs.meta.outputs.version }} ([0-9a-f]\{7,\})$"
+      - name: Stage files
+        shell: bash
+        run: |
+          mkdir -p "dist/$NAME/licenses"
+          cp "target/$TARGET/release/casterm$EXE" README.md LICENSE "dist/$NAME/"
+          cp web/public/LICENSE-ghostty.txt "dist/$NAME/licenses/"
+          cp assets/fonts/LICENSE.txt "dist/$NAME/licenses/LICENSE-fonts.txt"
+          ls -lR dist
+      - name: Package (.tar.gz)
+        if: ${{ !contains(matrix.target, 'windows') }}
+        shell: bash
+        run: |
+          cd dist
+          chmod +x "$NAME/casterm"
+          # COPYFILE_DISABLE: no AppleDouble ._ files from macOS tar.
+          COPYFILE_DISABLE=1 tar -czf "$NAME.tar.gz" "$NAME"
+      - name: Package (.zip)
+        if: ${{ contains(matrix.target, 'windows') }}
+        shell: pwsh
+        run: Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo publish --dry-run
+        run: cargo publish --dry-run --locked
+      - name: Packaged size
+        run: ls -l target/package/*.crate
+
+  release:
+    needs: [meta, build, publish-dry-run]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum casterm-* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/casterm-*
+            dist/SHA256SUMS

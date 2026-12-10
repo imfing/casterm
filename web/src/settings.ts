@@ -1,0 +1,156 @@
+import { settingsEl, statusEl } from './dom';
+import type { CursorStyle } from './render';
+import { fetchThemes, type Theme } from './themes';
+
+const SETTINGS_KEY = 'casterm.settings';
+const CURSOR_STYLES: readonly CursorStyle[] = ['block', 'bar', 'underline', 'auto'];
+
+export interface SavedSettings {
+  theme?: string;
+  themeColors?: Theme;
+  fontSize?: number;
+  cursorStyle?: CursorStyle;
+}
+
+export interface SettingsHooks {
+  defaultFontSize: number;
+  onChange(settings: SavedSettings): void;
+  onClose(): void;
+}
+
+export function loadSettings(): SavedSettings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null') as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return {};
+    const out: SavedSettings = {};
+    if (typeof raw.theme === 'string' && raw.theme) out.theme = raw.theme;
+    if (
+      Array.isArray(raw.themeColors)
+      && raw.themeColors.length === 19
+      && raw.themeColors.every((c) => typeof c === 'string')
+    ) {
+      out.themeColors = raw.themeColors as Theme;
+    }
+    if (typeof raw.fontSize === 'number' && Number.isInteger(raw.fontSize) && raw.fontSize >= 6 && raw.fontSize <= 72) {
+      out.fontSize = raw.fontSize;
+    }
+    if (typeof raw.cursorStyle === 'string' && CURSOR_STYLES.includes(raw.cursorStyle as CursorStyle)) {
+      out.cursorStyle = raw.cursorStyle as CursorStyle;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveSettings(s: SavedSettings) {
+  try {
+    if (s.theme || s.fontSize !== undefined || s.cursorStyle) localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+    else localStorage.removeItem(SETTINGS_KEY);
+  } catch {
+    // storage disabled
+  }
+}
+
+/** Wires the simplified settings panel (?settings or clicking the status corner). Returns true if initially open. */
+export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
+  const themeSelect = settingsEl.elements.namedItem('theme') as HTMLSelectElement;
+  const fontInput = settingsEl.elements.namedItem('fontSize') as HTMLInputElement;
+  const cursorSelect = settingsEl.elements.namedItem('cursorStyle') as HTMLSelectElement;
+  const resetBtn = settingsEl.querySelector<HTMLButtonElement>('[data-action="reset"]')!;
+  const closeBtn = settingsEl.querySelector<HTMLButtonElement>('[data-action="close"]')!;
+  fontInput.placeholder = String(hooks.defaultFontSize);
+
+  let populated = false;
+  let applying = Promise.resolve();
+
+  const sync = () => {
+    themeSelect.value = settings.theme ?? '';
+    fontInput.value = settings.fontSize !== undefined ? String(settings.fontSize) : '';
+    cursorSelect.value = settings.cursorStyle && settings.cursorStyle !== 'block' ? settings.cursorStyle : '';
+  };
+
+  const populate = async () => {
+    if (populated) return;
+    populated = true;
+    const map = await fetchThemes();
+    for (const name of map.keys()) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      themeSelect.append(opt);
+    }
+    sync();
+  };
+
+  const open = () => {
+    settingsEl.hidden = false;
+    sync();
+    void populate();
+    themeSelect.focus();
+  };
+
+  const close = () => {
+    settingsEl.hidden = true;
+    const url = new URL(location.href);
+    if (url.searchParams.has('settings')) {
+      url.searchParams.delete('settings');
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    }
+    hooks.onClose();
+  };
+
+  const read = () => {
+    const themeName = themeSelect.value || undefined;
+    const size = Number(fontInput.value);
+    const validSize = fontInput.value !== '' && fontInput.checkValidity() && Number.isInteger(size);
+    const cursorVal = cursorSelect.value as CursorStyle | '';
+    settings.fontSize = validSize ? size : undefined;
+    settings.cursorStyle = cursorVal || undefined;
+    settings.theme = themeName;
+    if (!themeName) {
+      delete settings.themeColors;
+      saveSettings(settings);
+      hooks.onChange(settings);
+      return;
+    }
+    applying = applying.then(async () => {
+      const map = await fetchThemes();
+      settings.themeColors = map.get(themeName);
+      saveSettings(settings);
+      hooks.onChange(settings);
+    });
+  };
+
+  settingsEl.addEventListener('submit', (e) => e.preventDefault());
+  settingsEl.addEventListener('change', read);
+  fontInput.addEventListener('input', () => {
+    if (fontInput.value === '' || fontInput.checkValidity()) read();
+  });
+  settingsEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  });
+  resetBtn.addEventListener('click', () => {
+    delete settings.theme;
+    delete settings.themeColors;
+    delete settings.fontSize;
+    delete settings.cursorStyle;
+    saveSettings(settings);
+    sync();
+    hooks.onChange(settings);
+  });
+  closeBtn.addEventListener('click', close);
+  statusEl.addEventListener('click', () => {
+    if (settingsEl.hidden) open();
+    else close();
+  });
+
+  if (new URLSearchParams(location.search).has('settings')) {
+    open();
+    return true;
+  }
+  return false;
+}

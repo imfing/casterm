@@ -1,0 +1,195 @@
+import { inputEl, isMac, settingsEl, termEl, utf8 } from './dom';
+import { send } from './net';
+import { render, schedule } from './render';
+import { at, decMode, hover, linkAt, scroll, setOpt, termGet, vt } from './terminal';
+import { E, F, bytes, ex, type, view, type WasmFn } from './wasm';
+
+type KeyAction = 'PRESS' | 'REPEAT' | 'RELEASE';
+type MouseAction = 'PRESS' | 'RELEASE' | 'MOTION';
+type MouseButton = 'LEFT' | 'MIDDLE' | 'RIGHT' | 'FOUR' | 'FIVE';
+/** Subset of KeyboardEvent the key encoder needs, so synthetic keys (wheel to arrows) work too. */
+type KeyLike = Pick<KeyboardEvent, 'code' | 'key'> & Partial<KeyboardEvent>;
+
+function runEncoder(fn: WasmFn, enc: number, ev: number) {
+  const buf = vt.scratch + at.enc, lenPtr = vt.scratch + at.len;
+  const rc = fn(enc, ev, buf, 256, lenPtr);
+  const n = view().getUint32(lenPtr, true);
+  return rc === 0 && n > 0 ? bytes(buf, n).slice() : null;
+}
+
+function mods(e: Partial<MouseEvent & KeyboardEvent>) {
+  let m = 0;
+  if (e.shiftKey) m |= 1 | (e.code === 'ShiftRight' ? 0x40 : 0);
+  if (e.ctrlKey) m |= 2 | (e.code === 'ControlRight' ? 0x80 : 0);
+  if (e.altKey) m |= 4 | (e.code === 'AltRight' ? 0x100 : 0);
+  if (e.metaKey) m |= 8 | (e.code === 'MetaRight' ? 0x200 : 0);
+  if (e.getModifierState?.('CapsLock')) m |= 0x10;
+  if (e.getModifierState?.('NumLock')) m |= 0x20;
+  return m;
+}
+
+const keyCodes: Record<string, number> = {};
+const keyCode = (code: string) => (keyCodes[code] ??=
+  type('GhosttyKey').values[code.replace(/^Key(?=[A-Z]$)/, '').replace(/([a-z])([A-Z0-9])/g, '$1_$2').toUpperCase()] ?? 0);
+
+const SYM: Record<string, string> = { Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Backquote: '`', Comma: ',', Period: '.', Slash: '/', Space: ' ' };
+function unshifted(e: KeyLike) {
+  if (/^Key[A-Z]$/.test(e.code)) return e.code.charCodeAt(3) + 32;
+  if (/^Digit\d$/.test(e.code)) return e.code.charCodeAt(5);
+  if (SYM[e.code]) return SYM[e.code]!.charCodeAt(0);
+  return [...e.key].length === 1 ? e.key.codePointAt(0)! : 0;
+}
+
+function encodeKey(e: KeyLike, action: KeyAction) {
+  ex.ghostty_key_encoder_set_from_terminal!(vt.kenc, vt.term);
+  // set_from_terminal resets option-as-alt; browsers on macOS report Option+a as "å".
+  if (isMac) setOpt(ex.ghostty_key_encoder_set!, vt.kenc, 'GhosttyKeyEncoderOption', 'MACOS_OPTION_AS_ALT', E('GhosttyOptionAsAlt', 'TRUE'));
+  const u = unshifted(e);
+  let text = [...e.key].length === 1 ? e.key : '';
+  if (isMac && e.altKey && u) text = e.shiftKey ? String.fromCodePoint(u).toUpperCase() : String.fromCodePoint(u);
+  ex.ghostty_key_event_set_action!(vt.kev, E('GhosttyKeyAction', action));
+  ex.ghostty_key_event_set_key!(vt.kev, keyCode(e.code));
+  ex.ghostty_key_event_set_mods!(vt.kev, mods(e));
+  ex.ghostty_key_event_set_consumed_mods!(vt.kev, text && e.shiftKey && text.codePointAt(0) !== u ? 1 : 0);
+  ex.ghostty_key_event_set_unshifted_codepoint!(vt.kev, u);
+  const encoded = utf8.encode(text).slice(0, 64);
+  bytes(vt.scratch + at.utf8, encoded.length).set(encoded);
+  // The event borrows these bytes rather than copying them; the scratch slot outlives the call.
+  const str = vt.scratch + at.str;
+  view().setUint32(str + F('GhosttyString', 'ptr'), vt.scratch + at.utf8, true);
+  view().setUint32(str + F('GhosttyString', 'len'), encoded.length, true);
+  ex.ghostty_key_event_set_utf8!(vt.kev, str);
+  return runEncoder(ex.ghostty_key_encoder_encode!, vt.kenc, vt.kev);
+}
+
+const MOUSE_BUTTONS: (MouseButton | undefined)[] = ['LEFT', 'MIDDLE', 'RIGHT'];
+function encodeMouse(e: MouseEvent, action: MouseAction, button: MouseButton | null | undefined) {
+  ex.ghostty_mouse_encoder_set_from_terminal!(vt.menc, vt.term);
+  // The encoder takes integer cell sizes, so report positions on an integer grid
+  // scaled from the fractional CSS cell size.
+  const cwI = Math.max(1, Math.round(vt.cw)), chI = Math.max(1, Math.round(vt.ch));
+  const M = 'GhosttyMouseEncoderSize', p = vt.scratch + at.msize;
+  bytes(p, type(M).size).fill(0);
+  view().setUint32(p + F(M, 'size'), type(M).size, true);
+  view().setUint32(p + F(M, 'screen_width'), vt.cols * cwI, true);
+  view().setUint32(p + F(M, 'screen_height'), vt.rows * chI, true);
+  view().setUint32(p + F(M, 'cell_width'), cwI, true);
+  view().setUint32(p + F(M, 'cell_height'), chI, true);
+  ex.ghostty_mouse_encoder_set!(vt.menc, E('GhosttyMouseEncoderOption', 'SIZE'), p);
+  setOpt(ex.ghostty_mouse_encoder_set!, vt.menc, 'GhosttyMouseEncoderOption', 'ANY_BUTTON_PRESSED', e.buttons ? 1 : 0, 1);
+
+  ex.ghostty_mouse_event_set_action!(vt.mev, E('GhosttyMouseAction', action));
+  if (button) ex.ghostty_mouse_event_set_button!(vt.mev, E('GhosttyMouseButton', button));
+  else ex.ghostty_mouse_event_clear_button!(vt.mev);
+  ex.ghostty_mouse_event_set_mods!(vt.mev, mods(e));
+  const r = termEl.getBoundingClientRect();
+  const pos = vt.scratch + at.mpos;
+  view().setFloat32(pos, Math.max(0, (e.clientX - r.left) / vt.cw * cwI), true);
+  view().setFloat32(pos + 4, Math.max(0, (e.clientY - r.top) / vt.ch * chI), true);
+  // By-value struct args are passed indirectly under the wasm32 C ABI.
+  ex.ghostty_mouse_event_set_position!(vt.mev, pos);
+  return runEncoder(ex.ghostty_mouse_encoder_encode!, vt.menc, vt.mev);
+}
+
+const linkMod = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
+function cellAt(e: MouseEvent): [number, number] {
+  const r = termEl.getBoundingClientRect();
+  const clamp = (v: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor(v)));
+  return [clamp((e.clientX - r.left) / vt.cw, vt.cols), clamp((e.clientY - r.top) / vt.ch, vt.rows)];
+}
+
+// Shift bypasses mouse reporting so text can still be selected, like most terminals.
+const reportingMouse = (e: MouseEvent) => !!vt.term && !e.shiftKey && !!termGet('MOUSE_TRACKING', 1);
+
+export const focusInput = () => inputEl.focus({ preventScroll: true });
+
+export function installInput() {
+  inputEl.addEventListener('keydown', (e) => {
+    if (!vt.term) return;
+    if (e.isComposing || e.keyCode === 229) return; // IME owns this key
+    if (isMac && e.metaKey) return; // Cmd shortcuts (copy, paste, reload) stay with the browser
+    const out = encodeKey(e, e.repeat ? 'REPEAT' : 'PRESS');
+    if (out) { e.preventDefault(); scroll('BOTTOM'); schedule(); send(out); }
+  });
+  inputEl.addEventListener('keyup', (e) => {
+    if (!vt.term) return;
+    if (e.isComposing || (isMac && e.metaKey)) return;
+    send(encodeKey(e, 'RELEASE')); // only produces bytes under kitty "report events"
+  });
+  inputEl.addEventListener('compositionend', (e) => { send(e.data); inputEl.value = ''; });
+  inputEl.addEventListener('input', (e) => {
+    const ie = e as InputEvent;
+    if (ie.isComposing) return;
+    if (ie.inputType === 'insertText') send(ie.data); // emoji picker, dictation, etc.
+    inputEl.value = '';
+  });
+  document.addEventListener('paste', (e) => {
+    if (!vt.term || (!settingsEl.hidden && settingsEl.contains(document.activeElement))) return;
+    const text = (e.clipboardData?.getData('text') ?? '').replace(/\r?\n/g, '\r');
+    e.preventDefault();
+    send(decMode(2004) ? `\x1b[200~${text}\x1b[201~` : text);
+  });
+
+  // Unfocused terminals show a hollow cursor.
+  for (const ev of ['focus', 'blur']) inputEl.addEventListener(ev, () => vt.term && render());
+  // Cmd/Ctrl+click opens links even when the app owns the mouse, like Ghostty.
+  let linkClick = false;
+  termEl.addEventListener('pointerdown', (e) => {
+    linkClick = false;
+    if (vt.term && linkMod(e) && e.button === 0) {
+      const url = linkAt(...cellAt(e));
+      if (url) {
+        e.preventDefault();
+        linkClick = true;
+        window.open(url, '_blank', 'noopener');
+        return;
+      }
+    }
+    if (!reportingMouse(e)) return;
+    e.preventDefault();
+    focusInput();
+    termEl.setPointerCapture(e.pointerId);
+    send(encodeMouse(e, 'PRESS', MOUSE_BUTTONS[e.button]));
+  });
+  termEl.addEventListener('pointerup', (e) => {
+    if (linkClick) { linkClick = false; return; }
+    if (reportingMouse(e)) send(encodeMouse(e, 'RELEASE', MOUSE_BUTTONS[e.button]));
+    else if (!getSelection()?.toString()) focusInput();
+  });
+  let hoverCell = '';
+  window.addEventListener('keyup', (e) => {
+    if (hover.link && (isMac ? e.key === 'Meta' : e.key === 'Control')) { hover.link = termEl.title = hoverCell = ''; schedule(); }
+  });
+  termEl.addEventListener('pointermove', (e) => {
+    const cell = vt.term && linkMod(e) && !e.buttons ? cellAt(e).join() : '';
+    if (cell !== hoverCell) {
+      hoverCell = cell;
+      const link = cell ? linkAt(...cellAt(e)) : '';
+      if (link !== hover.link) { hover.link = link; termEl.title = link; schedule(); }
+    }
+    if (!reportingMouse(e)) return;
+    const held = e.buttons & 1 ? 'LEFT' : e.buttons & 4 ? 'MIDDLE' : e.buttons & 2 ? 'RIGHT' : null;
+    send(encodeMouse(e, 'MOTION', held));
+  });
+  termEl.addEventListener('contextmenu', (e) => { if (reportingMouse(e)) e.preventDefault(); });
+
+  let wheelAcc = 0;
+  termEl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (!vt.term) return;
+    wheelAcc += e.deltaMode === 1 ? e.deltaY * vt.ch : e.deltaY;
+    const n = Math.trunc(wheelAcc / vt.ch);
+    if (!n) return;
+    wheelAcc -= n * vt.ch;
+    if (reportingMouse(e)) {
+      for (let i = 0; i < Math.abs(n); i++) send(encodeMouse(e, 'PRESS', n < 0 ? 'FOUR' : 'FIVE'));
+    } else if (termGet('ACTIVE_SCREEN') === E('GhosttyTerminalScreen', 'ALTERNATE') && decMode(1007)) {
+      // Alternate scroll mode: wheel becomes arrow keys for pagers and editors.
+      const code = n < 0 ? 'ArrowUp' : 'ArrowDown';
+      for (let i = 0; i < Math.abs(n); i++) send(encodeKey({ code, key: code }, 'PRESS'));
+    } else {
+      scroll('DELTA', n);
+      schedule();
+    }
+  }, { passive: false });
+}

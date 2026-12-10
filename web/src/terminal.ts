@@ -1,0 +1,205 @@
+import { measureEl, termEl, utf8dec } from './dom';
+import type { Theme } from './themes';
+import { E, F, bytes, callPtr, ex, newOpaque, type, view, wasmCallback, type WasmFn } from './wasm';
+
+/** Byte offsets into the shared scratch buffer. */
+export const at = { out: 0, style: 128, colors: 256, mode: 1100, scroll: 1200, utf8: 1300, len: 1400, enc: 1408, mpos: 1700, msize: 1720, opt: 1800, str: 1808, cpbuf: 1816, reply: 1832, point: 1848, gref: 1872, glen: 1880, graph: 2048 };
+
+/** Link under the pointer while the open-link modifier is held; render() shows it as a pointer cursor. */
+export const hover = { link: '' };
+
+/** Wasm handles plus the current grid and CSS cell size. */
+export const vt = { term: 0, rs: 0, iterSlot: 0, cellsSlot: 0, kenc: 0, kev: 0, menc: 0, mev: 0, scratch: 0, cols: 0, rows: 0, cw: 0, ch: 0 };
+
+export interface TerminalHooks {
+  /** Replies to queries (DSR, DECRQM, DA, ...) that must go back to the shell. */
+  writePty(data: Uint8Array): void;
+  titleChanged(): void;
+  /** OSC 52 and friends; the program expects the text on the system clipboard. */
+  clipboardWrite(text: string): void;
+}
+
+export function measure(): [number, number] {
+  const r = measureEl.getBoundingClientRect();
+  vt.cw = r.width / 10; vt.ch = r.height;
+  termEl.style.setProperty('--cw', vt.cw + 'px');
+  termEl.style.setProperty('--ch', vt.ch + 'px');
+  const box = termEl.getBoundingClientRect();
+  return [Math.max(2, Math.floor(box.width / vt.cw)), Math.max(2, Math.floor(box.height / vt.ch))];
+}
+
+export function initTerminal(theme: Theme, hooks: TerminalHooks) {
+  [vt.cols, vt.rows] = measure();
+  vt.term = newOpaque((s) => ex.ghostty_terminal_new!(0, s, vt.cols, vt.rows));
+  ex.ghostty_terminal_resize!(vt.term, vt.cols, vt.rows, Math.round(vt.cw), Math.round(vt.ch));
+  vt.rs = newOpaque((s) => ex.ghostty_render_state_new!(0, s));
+  vt.kenc = newOpaque((s) => ex.ghostty_key_encoder_new!(0, s));
+  vt.kev = newOpaque((s) => ex.ghostty_key_event_new!(0, s));
+  vt.menc = newOpaque((s) => ex.ghostty_mouse_encoder_new!(0, s));
+  vt.mev = newOpaque((s) => ex.ghostty_mouse_event_new!(0, s));
+  // get(ROW_ITERATOR / CELLS) fills an existing handle, so keep the handles in slots.
+  vt.iterSlot = ex.ghostty_wasm_alloc_opaque!();
+  vt.cellsSlot = ex.ghostty_wasm_alloc_opaque!();
+  // Create before calling view(): allocation may grow memory and detach the old buffer.
+  const iter = newOpaque((s) => ex.ghostty_render_state_row_iterator_new!(0, s));
+  const cells = newOpaque((s) => ex.ghostty_render_state_row_cells_new!(0, s));
+  vt.scratch = (ex.ghostty_wasm_alloc!(4096 + 8) + 7) & ~7;
+  view().setUint32(vt.iterSlot, iter, true);
+  view().setUint32(vt.cellsSlot, cells, true);
+  setOpt(ex.ghostty_mouse_encoder_set!, vt.menc, 'GhosttyMouseEncoderOption', 'TRACK_LAST_CELL', 1, 1);
+  // Ghostty turns on grapheme clustering by default; libghostty leaves it off, which splits emoji like 👍🏽.
+  const m = vt.scratch + at.mode, MC = 'GhosttyTerminalModeConfig';
+  view().setUint16(m + F(MC, 'mode'), 2027, true);
+  view().setUint8(m + F(MC, 'value'), 1);
+  ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'MODE_DEFAULT'), m);
+  applyTheme(theme);
+  installCallbacks(hooks);
+}
+
+function installCallbacks(hooks: TerminalHooks) {
+  const opt = (name: string) => E('GhosttyTerminalOption', name);
+  // fish blocks on the DA1 reply at startup.
+  ex.ghostty_terminal_set!(vt.term, opt('WRITE_PTY'), wasmCallback((_t, _u, ptr, len) => {
+    hooks.writePty(bytes(ptr!, len!).slice());
+  }, 4, false));
+  // The new title is only readable after this returns, so callers should read it later.
+  ex.ghostty_terminal_set!(vt.term, opt('TITLE_CHANGED'), wasmCallback(() => hooks.titleChanged(), 2, false));
+  ex.ghostty_terminal_set!(vt.term, opt('CLIPBOARD_WRITE'), wasmCallback((_t, _u, w) => {
+    const W = 'GhosttyClipboardWrite', C = 'GhosttyClipboardContent', S = 'GhosttyString';
+    const str = (p: number) => {
+      const len = view().getUint32(p + F(S, 'len'), true);
+      return len ? utf8dec.decode(bytes(view().getUint32(p + F(S, 'ptr'), true), len)) : '';
+    };
+    const list = view().getUint32(w! + F(W, 'contents'), true);
+    const n = view().getUint32(w! + F(W, 'contents_len'), true);
+    let text = '';
+    for (let i = 0; i < n; i++) {
+      const c = list + i * type(C).size;
+      if (str(c + F(C, 'mime')).startsWith('text/plain')) { text = str(c + F(C, 'data')); break; }
+    }
+    if (!n || text) hooks.clipboardWrite(text);
+    // The browser write is async but the reply must happen before returning, so answer optimistically.
+    const R = 'GhosttyClipboardWriteReply', r = vt.scratch + at.reply;
+    bytes(r, type(R).size).fill(0);
+    view().setUint32(r + F(R, 'size'), type(R).size, true);
+    view().setInt32(r + F(R, 'result'), E('GhosttyClipboardWriteResult', !n || text ? 'SUCCESS' : 'UNSUPPORTED'), true);
+    callPtr(view().getUint32(w! + F(W, 'reply'), true), w!, r);
+  }, 3, false));
+  ex.ghostty_terminal_set!(vt.term, opt('DEVICE_ATTRIBUTES'), wasmCallback((_t, _u, out) => {
+    const D = 'GhosttyDeviceAttributes', P = 'GhosttyDeviceAttributesPrimary', S2 = 'GhosttyDeviceAttributesSecondary';
+    bytes(out!, type(D).size).fill(0);
+    const prim = out! + F(D, 'primary'), sec = out! + F(D, 'secondary');
+    view().setUint16(prim + F(P, 'conformance_level'), 62, true); // VT220
+    view().setUint16(prim + F(P, 'features'), 22, true); // ANSI color
+    view().setUint32(prim + F(P, 'num_features'), 1, true);
+    view().setUint16(sec + F(S2, 'device_type'), 1, true); // VT220
+    view().setUint16(sec + F(S2, 'firmware_version'), 10, true);
+    return 1;
+  }, 3, true));
+}
+
+export function applyTheme(theme: Theme) {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  // Indices 16-255 keep the standard xterm color cube and grayscale ramp.
+  const lv = [0, 95, 135, 175, 215, 255];
+  const palette = theme.slice(3).map(rgb);
+  for (let i = 0; i < 216; i++) palette.push([lv[Math.floor(i / 36)]!, lv[Math.floor(i / 6) % 6]!, lv[i % 6]!]);
+  for (let i = 0; i < 24; i++) palette.push(Array<number>(3).fill(8 + i * 10));
+  const p = ex.ghostty_wasm_alloc!(768);
+  bytes(p, 768).set(palette.flat());
+  ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'COLOR_PALETTE'), p);
+  for (const [name, i] of [['COLOR_BACKGROUND', 0], ['COLOR_FOREGROUND', 1], ['COLOR_CURSOR', 2]] as const) {
+    bytes(p, 3).set(rgb(theme[i]!));
+    ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', name), p);
+  }
+  ex.ghostty_wasm_free!(p, 768);
+}
+
+export function setOpt(fn: WasmFn, handle: number, t: string, name: string, value: number, width = 4) {
+  const p = vt.scratch + at.opt;
+  if (width === 1) view().setUint8(p, value); else view().setInt32(p, value, true);
+  fn(handle, E(t, name), p);
+}
+
+export function termGet(name: string, width = 4) {
+  const p = vt.scratch + at.out;
+  view().setInt32(p, 0, true);
+  ex.ghostty_terminal_get!(vt.term, E('GhosttyTerminalData', name), p);
+  return width === 1 ? view().getUint8(p) : view().getInt32(p, true);
+}
+
+export function decMode(n: number) {
+  const p = vt.scratch + at.mode;
+  view().setUint16(p, n, true);
+  view().setUint8(p + 2, 0);
+  ex.ghostty_terminal_get!(vt.term, E('GhosttyTerminalData', 'MODE'), p);
+  return !!view().getUint8(p + 2);
+}
+
+export function readTitle() {
+  const S = vt.scratch + at.out;
+  ex.ghostty_terminal_get!(vt.term, E('GhosttyTerminalData', 'TITLE'), S);
+  const len = view().getUint32(S + F('GhosttyString', 'len'), true);
+  const ptr = view().getUint32(S + F('GhosttyString', 'ptr'), true);
+  return len ? utf8dec.decode(bytes(ptr, len)) : '';
+}
+
+export function vtWrite(data: Uint8Array) {
+  const p = ex.ghostty_wasm_alloc!(data.length);
+  bytes(p, data.length).set(data);
+  ex.ghostty_terminal_vt_write!(vt.term, p, data.length);
+  ex.ghostty_wasm_free!(p, data.length);
+}
+
+export function scroll(tag: string, delta = 0) {
+  const p = vt.scratch + at.scroll, V = 'GhosttyTerminalScrollViewport';
+  view().setInt32(p + F(V, 'tag'), E('GhosttyTerminalScrollViewportTag', tag), true);
+  view().setInt32(p + F(V, 'value'), delta, true);
+  ex.ghostty_terminal_scroll_viewport!(vt.term, p);
+}
+
+/** Writes a grid ref for a viewport cell into the scratch buffer; false if the cell doesn't exist. */
+function gridRef(x: number, y: number) {
+  const P = 'GhosttyPoint', PC = 'GhosttyPointCoordinate', p = vt.scratch + at.point;
+  bytes(p, type(P).size).fill(0);
+  view().setInt32(p + F(P, 'tag'), E('GhosttyPointTag', 'VIEWPORT'), true);
+  view().setUint16(p + F(P, 'value') + F(PC, 'x'), x, true);
+  view().setUint32(p + F(P, 'value') + F(PC, 'y'), y, true);
+  return ex.ghostty_terminal_grid_ref!(vt.term, p, vt.scratch + at.gref) === 0;
+}
+
+const URL_RE = /\b(?:https?|ftp):\/\/[^\s<>"'`]+/g;
+
+/** OSC 8 hyperlink at a viewport cell, else a plain URL in that row's text spanning the cell. */
+export function linkAt(x: number, y: number) {
+  const buf = vt.scratch + at.graph, len = vt.scratch + at.glen;
+  if (!gridRef(x, y)) return '';
+  if (ex.ghostty_grid_ref_hyperlink_uri!(vt.scratch + at.gref, buf, 2048, len) === 0) {
+    const n = view().getUint32(len, true);
+    if (n) return utf8dec.decode(bytes(buf, n));
+  }
+  let text = '';
+  const startOf: number[] = [];
+  for (let cx = 0; cx < vt.cols; cx++) {
+    startOf.push(text.length);
+    let cell = ' ';
+    if (gridRef(cx, y) && ex.ghostty_grid_ref_graphemes!(vt.scratch + at.gref, buf, 16, len) === 0) {
+      const n = view().getUint32(len, true);
+      if (n) cell = String.fromCodePoint(...Array.from({ length: n }, (_, i) => view().getUint32(buf + i * 4, true)));
+    }
+    text += cell;
+  }
+  const at_ = startOf[x]!;
+  for (const m of text.matchAll(URL_RE)) {
+    // Trailing punctuation is usually sentence text; keep a ')' only if the URL opened one.
+    let url = m[0].replace(/[.,;:!?'"]+$/, '');
+    while (url.endsWith(')') && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) url = url.slice(0, -1);
+    if (at_ >= m.index && at_ < m.index + url.length) return url;
+  }
+  return '';
+}
+
+export function resizeTerminal(cols: number, rows: number) {
+  vt.cols = cols; vt.rows = rows;
+  ex.ghostty_terminal_resize!(vt.term, cols, rows, Math.round(vt.cw), Math.round(vt.ch));
+}

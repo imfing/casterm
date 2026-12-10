@@ -1,0 +1,4 @@
+# Check out LF everywhere (Windows runners default to core.autocrlf=true), so
+# the embedded web assets and the vendored-asset diff are the same on every OS.
+* text=auto eol=lf
+*.woff2 binary

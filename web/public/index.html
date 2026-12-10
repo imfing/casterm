@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:,">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>casterm</title>
+<style>
+  @font-face { font-family: "Ioskeley Mono"; src: url("fonts/regular.woff2?v=v2.2.0") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }
+  @font-face { font-family: "Ioskeley Mono"; src: url("fonts/bold.woff2?v=v2.2.0") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
+  @font-face { font-family: "Ioskeley Mono"; src: url("fonts/italic.woff2?v=v2.2.0") format("woff2"); font-weight: 400; font-style: italic; font-display: block; }
+  @font-face { font-family: "Ioskeley Mono"; src: url("fonts/bold-italic.woff2?v=v2.2.0") format("woff2"); font-weight: 700; font-style: italic; font-display: block; }
+  @font-face { font-family: "Ioskeley Mono Symbols"; src: url("fonts/symbols.woff2?v=v2.2.0") format("woff2"); font-weight: 100 900; font-style: normal; unicode-range: U+E000-F8FF, U+F0000-FFFFD; font-display: swap; }
+  :root {
+    --bg: #282c34;
+    --fg: #ffffff;
+    --font-size: 14px;
+    --font-family: "Ioskeley Mono", "Ioskeley Mono Symbols",
+      ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
+      "Sarasa Mono SC", "Noto Sans Mono CJK SC", "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Hiragino Sans", "Yu Gothic", "Apple SD Gothic Neo", "Malgun Gothic",
+      "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", monospace;
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; overscroll-behavior: none; }
+  #term {
+    position: absolute; inset: 8px; outline: none;
+    font: var(--font-size)/1.25 var(--font-family);
+    font-variant-ligatures: none;
+    white-space: pre; cursor: text;
+  }
+  #term > div { height: var(--ch); overflow: hidden; }
+  /* Inline backgrounds only cover the glyph box; fill the whole cell height so highlighted rows meet. */
+  #term > div > span { display: inline-block; height: 100%; vertical-align: top; }
+  /* Non-ASCII glyphs often come from fallback fonts with other advances; pin each to its cell. */
+  #term .c { display: inline-block; width: var(--cw); }
+  #term .x { position: relative; }
+  #term .x > i { position: absolute; }
+  #term .w { display: inline-block; width: calc(var(--cw) * 2); text-align: center; }
+  #cursor { position: absolute; width: var(--cw); height: var(--ch); pointer-events: none; }
+  #cursor[data-style="block"] { background: var(--cc); opacity: .7; }
+  #cursor[data-style="bar"] { width: 2px; background: var(--cc); }
+  #cursor[data-style="underline"] { box-shadow: inset 0 -2px var(--cc); }
+  #cursor[data-style="block_hollow"] { box-shadow: inset 0 0 0 1px var(--cc); }
+  #cursor.blink { animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { visibility: hidden; } }
+  #input { position: absolute; width: 1px; height: var(--ch); padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
+  #measure { position: absolute; visibility: hidden; }
+  #status { position: fixed; right: 10px; bottom: 6px; color: #888; font: 12px system-ui; user-select: none; cursor: pointer; }
+  #status:hover { color: var(--fg); }
+  #settings {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 15;
+    display: grid; gap: .6em; width: min(38ch, calc(100vw - 2rem)); box-sizing: border-box;
+    padding: 1em 2ch; border: 1px solid var(--fg);
+    font: 13px/1.5 var(--font-family); color: var(--fg); background: var(--bg);
+  }
+  #settings[hidden] { display: none; }
+  #settings h2 { margin: 0; font: inherit; font-weight: 700; }
+  #settings label { display: flex; justify-content: space-between; align-items: center; gap: 2ch; white-space: nowrap; }
+  #settings select, #settings input {
+    width: 20ch; min-width: 0; box-sizing: border-box; padding: 0 .5ch;
+    border: 1px solid color-mix(in srgb, var(--fg) 50%, transparent); border-radius: 0;
+    font: inherit; color: var(--fg); background: var(--bg);
+  }
+  #settings select:focus-visible, #settings input:focus-visible { border-color: var(--fg); outline: none; }
+  #settings .note { margin: 0; opacity: .6; }
+  #settings .actions { display: flex; justify-content: flex-end; gap: 1ch; }
+  #settings button { padding: 0; border: 0; font: inherit; color: var(--fg); background: transparent; cursor: pointer; }
+  #settings button::before { content: "[ "; }
+  #settings button::after { content: " ]"; }
+  #settings button:hover, #settings button:focus-visible { color: var(--bg); background: var(--fg); outline: none; }
+</style>
+</head>
+<body>
+<div id="term"><span id="measure">WWWWWWWWWW</span><div id="cursor"></div><textarea id="input" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></div>
+<div id="status" title="Settings">loading…</div>
+<form id="settings" aria-label="Settings" hidden>
+  <h2>settings</h2>
+  <label>theme <select name="theme"><option value="">server default</option></select></label>
+  <label>font size <input name="fontSize" type="number" min="6" max="72" step="1" inputmode="numeric"></label>
+  <label>cursor <select name="cursorStyle">
+    <option value="">block (default)</option>
+    <option value="bar">bar</option>
+    <option value="underline">underline</option>
+    <option value="auto">auto (app)</option>
+  </select></label>
+  <p class="note">Saved in this browser only.</p>
+  <div class="actions">
+    <button type="button" data-action="reset">reset</button>
+    <button type="button" data-action="close">close</button>
+  </div>
+</form>
+<!-- casterm:config -->
+<script src="app.js"></script>
+</body>
+</html>
