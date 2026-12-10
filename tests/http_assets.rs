@@ -58,7 +58,7 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 #[tokio::test]
 async fn index_injects_config_and_security_headers() {
-    let server = start(&["--theme", "auto", "--font-size", "16"]).await;
+    let server = start(&["--theme", "auto", "--font-size", "16", "--persist"]).await;
     let (status, head, body) = http_get(&server, "/", &[]).await;
     let body = String::from_utf8(body).unwrap();
 
@@ -76,6 +76,7 @@ async fn index_injects_config_and_security_headers() {
     assert!(!body.contains("<!-- casterm:config -->"));
     assert!(body.contains("window.__CASTERM__ = "));
     assert!(body.contains("\"authed\":false"));
+    assert!(body.contains("\"persist\":true"));
     assert!(body.contains(&format!("\"version\":\"{}\"", casterm::VERSION)));
     assert!(body.contains("\"fontSize\":16"));
     assert!(body.contains("\"theme\":[\"#282c34\""));

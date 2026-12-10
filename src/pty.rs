@@ -240,6 +240,19 @@ impl PtySession {
         self.master.resize(pty_size(size)).context("pty resize")
     }
 
+    /// Nudges TUIs to repaint on reattach when dimensions are unchanged.
+    pub fn sigwinch(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.and_then(|p| libc::pid_t::try_from(p).ok())
+            && pid > 0
+        {
+            // SAFETY: signaling the process group we spawned; harmless if already exited.
+            unsafe {
+                libc::kill(-pid, libc::SIGWINCH);
+            }
+        }
+    }
+
     pub fn kill(&mut self) {
         if !self.exit.has_exited() {
             let _ = self.killer.kill();

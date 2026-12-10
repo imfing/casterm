@@ -10,7 +10,7 @@ http://127.0.0.1:54321/auth/aB3d...
 shell: /bin/zsh in /Users/you/project, TERM=xterm-256color  (Ctrl+C to stop)
 ```
 
-Each tab gets a fresh shell in the current directory; closing or reloading the tab ends it. Run a multiplexer (`tmux`, `zellij`) inside for persistence.
+Each tab gets a fresh shell in the current directory; closing or reloading the tab ends it unless `--persist` is enabled (which keeps shells alive in memory with a 256 KB replay buffer so reloads, dropped SSH tunnels, or a second tab on the same `/?s=<id>` URL reattach seamlessly).
 
 ## Install
 
@@ -35,6 +35,7 @@ casterm                        # login shell in a browser tab on a random free p
 casterm --port 3000            # fixed port
 casterm --host                 # listen on 0.0.0.0 (e.g. behind a container port mapping)
 casterm --no-browser           # print the URL without opening a browser
+casterm --persist              # keep shells alive across reloads and dropped connections
 casterm --theme auto           # follow the browser's light/dark setting
 casterm --theme dracula        # use a built-in theme or Ghostty theme file
 casterm --font-size 16         # font size in CSS pixels
@@ -52,6 +53,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 | `-H, --host [ADDR]` | `127.0.0.1` | Listen address (bare `--host` means `0.0.0.0`) |
 | `-p, --port <PORT>` | `$PORT` or random free port | Listen port |
 | `--no-browser` | off | Do not open the browser automatically |
+| `--persist` | off | Keep shells alive across reloads/reconnects (sessions keyed by `/?s=<id>`) |
 | `--theme <NAME\|FILE>` | `auto` | Built-in theme, Ghostty theme file, `auto`, or `light:NAME,dark:NAME` |
 | `--font-size <PX>` | `14` | Font size in CSS pixels (`4`–`200`) |
 | `[COMMAND]...` | login shell | Command to run instead of the login shell |
@@ -64,6 +66,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 | --- | --- | --- |
 | `PORT` | random free port | Default listen port when `--port` is omitted |
 | `NO_BROWSER` | unset | `1` skips opening the browser |
+| `CASTERM_PERSIST` | unset | `1` enables `--persist` by default |
 | `CASTERM_SHELL` | account login shell | Shell to spawn when no `COMMAND` is given |
 | `CASTERM_HOSTS` | none | Comma-separated extra allowed `Host` header values (e.g. reverse proxy) |
 
@@ -92,10 +95,11 @@ You can also override a tab's theme in the URL query string (e.g. `/?theme=dracu
 
 `GET /auth/<token>` sets the session cookie and redirects (`303`) to `/`.
 
-`GET /ws?cols=<COLS>&rows=<ROWS>[&pxw=<PXW>&pxh=<PXH>&cwd=<DIR>]` opens one PTY per WebSocket connection (requires the session cookie):
+`GET /ws?cols=<COLS>&rows=<ROWS>[&pxw=<PXW>&pxh=<PXH>&cwd=<DIR>&s=<ID>&after=<BYTES>]` opens or reattaches a PTY per WebSocket connection (requires the session cookie):
 
 1. Binary frames carry raw PTY bytes in both directions.
-2. Text frames `"<COLS> <ROWS>"` or `"<COLS> <ROWS> <PXW> <PXH>"` resize the PTY.
+2. Client text frames `"<COLS> <ROWS>"` or `"<COLS> <ROWS> <PXW> <PXH>"` resize the PTY.
+3. Under `--persist`, server text frames `"replay <OFFSET> <RESET>"` and `"live"` bracket replayed output so the client suppresses side effects during replay and resumes cleanly at `<OFFSET>`.
 
 ## Development
 

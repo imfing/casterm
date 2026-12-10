@@ -36,6 +36,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::cli::display_host;
 use crate::pty::{PtySession, ShellSpec, WinSize};
+use crate::session::{AttachedSession, SessionEvent, SessionStore, valid_session_id};
 use crate::themes::{self, ThemeChoice};
 use crate::{Config, VERSION};
 
@@ -61,6 +62,8 @@ const MAX_DIM: u16 = 4096;
 struct AppState {
     token: String,
     shell: ShellSpec,
+    persist: bool,
+    sessions: SessionStore,
     font_size: u16,
     theme: ThemeChoice,
     extra_hosts: Vec<String>,
@@ -186,6 +189,10 @@ impl Server {
                 }
             }
         }
+        self.state
+            .sessions
+            .shutdown_all(REAP_GRACE + Duration::from_secs(1))
+            .await;
         Ok(())
     }
 }
@@ -216,6 +223,8 @@ pub async fn run(config: Config) -> Result<Server> {
     let state = Arc::new(AppState {
         token: token.clone(),
         shell: shell.clone(),
+        persist: config.persist,
+        sessions: SessionStore::new(DRAIN_GRACE, REAP_GRACE),
         font_size: config.font_size,
         theme: config.theme,
         extra_hosts: config.extra_hosts,
@@ -332,6 +341,8 @@ fn csp(nonce: &str, host: Option<&str>) -> String {
 #[serde(rename_all = "camelCase")]
 struct PageConfig<'a> {
     authed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    persist: bool,
     version: &'static str,
     font_size: u16,
     theme: [&'a str; 19],
@@ -408,6 +419,7 @@ async fn index(State(app): State<Arc<AppState>>, headers: HeaderMap) -> Response
     };
     let page = PageConfig {
         authed: app.cookie_ok(&headers),
+        persist: app.persist,
         version: VERSION,
         font_size: app.font_size,
         theme: app.theme.dark.to_array(),
@@ -523,6 +535,10 @@ struct WsQuery {
     pxh: u16,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    s: Option<String>,
+    #[serde(default)]
+    after: u64,
 }
 
 async fn ws_handler(
@@ -543,11 +559,18 @@ async fn ws_handler(
         pxw,
         pxh,
         cwd,
+        s,
+        after,
     })) = query
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     if cols == 0 || rows == 0 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Some(ref sid) = s
+        && !valid_session_id(sid)
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let size = WinSize::with_pixels(cols.min(MAX_DIM), rows.min(MAX_DIM), pxw, pxh);
@@ -556,7 +579,13 @@ async fn ws_handler(
         Err(rejection) => return rejection.into_response(),
     };
     up.on_upgrade(move |mut sock| async move {
-        if let Err(e) = run_session(&app, &mut sock, size, cwd).await {
+        let res = match (app.persist, s) {
+            (true, Some(sid)) => {
+                run_persistent_session(&app, &mut sock, &sid, size, after, cwd).await
+            }
+            _ => run_session(&app, &mut sock, size, cwd).await,
+        };
+        if let Err(e) = res {
             let _ = sock
                 .send(Message::Close(Some(CloseFrame {
                     code: close_code::ERROR,
@@ -567,12 +596,7 @@ async fn ws_handler(
     })
 }
 
-async fn run_session(
-    app: &AppState,
-    sock: &mut WebSocket,
-    size: WinSize,
-    cwd: Option<String>,
-) -> Result<()> {
+fn resolve_spec(app: &AppState, cwd: Option<String>) -> ShellSpec {
     let mut spec = app.shell.clone();
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         let path = PathBuf::from(dir);
@@ -580,12 +604,52 @@ async fn run_session(
             spec.cwd = path;
         }
     }
+    spec
+}
+
+async fn run_session(
+    app: &AppState,
+    sock: &mut WebSocket,
+    size: WinSize,
+    cwd: Option<String>,
+) -> Result<()> {
+    let spec = resolve_spec(app, cwd);
     let mut pty = tokio::task::spawn_blocking(move || PtySession::spawn(&spec, size))
         .await
         .context("spawn task panicked")??;
 
     let mut shutdown = app.shutdown_signal();
     let outcome = session_loop(sock, &mut pty, &mut shutdown).await;
+    close_ws(sock, outcome).await;
+
+    pty.terminate(REAP_GRACE).await;
+    Ok(())
+}
+
+async fn run_persistent_session(
+    app: &AppState,
+    sock: &mut WebSocket,
+    sid: &str,
+    size: WinSize,
+    after: u64,
+    cwd: Option<String>,
+) -> Result<()> {
+    let spec = resolve_spec(app, cwd);
+    let mut attached = app
+        .sessions
+        .attach_or_spawn(sid, spec, size, after, app.shutdown_signal())
+        .await?;
+
+    let mut shutdown = app.shutdown_signal();
+    let outcome = persistent_session_loop(sock, &mut attached, &mut shutdown).await;
+    if matches!(outcome, Outcome::Exited) {
+        app.sessions.remove_if_exited(sid, &attached.session);
+    }
+    close_ws(sock, outcome).await;
+    Ok(())
+}
+
+async fn close_ws(sock: &mut WebSocket, outcome: Outcome) {
     match outcome {
         Outcome::Exited => {
             let _ = sock
@@ -605,9 +669,81 @@ async fn run_session(
         }
         Outcome::ClientGone => {}
     }
+}
 
-    pty.terminate(REAP_GRACE).await;
-    Ok(())
+async fn persistent_session_loop(
+    socket: &mut WebSocket,
+    attached: &mut AttachedSession,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Outcome {
+    let (mut sink, mut stream) = socket.split();
+
+    if !attached.replay.data.is_empty() || attached.replay.reset || attached.reattached {
+        let reset_flag = u8::from(attached.replay.reset);
+        let header = format!("replay {} {reset_flag}", attached.replay.offset);
+        if let Err(outcome) = send(&mut sink, Message::Text(header.into()), shutdown).await {
+            return outcome;
+        }
+        for chunk in attached.replay.data.chunks(MAX_FRAME) {
+            if let Err(outcome) = send(
+                &mut sink,
+                Message::Binary(attached.replay.data.slice_ref(chunk)),
+                shutdown,
+            )
+            .await
+            {
+                return outcome;
+            }
+        }
+    }
+    if let Err(outcome) = send(&mut sink, Message::Text("live".into()), shutdown).await {
+        return outcome;
+    }
+
+    if attached.already_exited {
+        return Outcome::Exited;
+    }
+
+    let input = attached.session.input();
+    let mut pending_input: Option<Bytes> = None;
+
+    loop {
+        tokio::select! {
+            () = stopped(shutdown) => break Outcome::Shutdown,
+
+            ev = attached.rx.recv() => match ev {
+                Some(SessionEvent::Data(frame)) => {
+                    if let Err(outcome) = send(&mut sink, Message::Binary(frame), shutdown).await {
+                        break outcome;
+                    }
+                }
+                Some(SessionEvent::Exited) => break Outcome::Exited,
+                Some(SessionEvent::Shutdown) => break Outcome::Shutdown,
+                None => break Outcome::ClientGone,
+            },
+
+            permit = input.reserve(), if pending_input.is_some() => {
+                if let (Ok(permit), Some(data)) = (permit, pending_input.take()) {
+                    permit.send(data);
+                }
+            }
+
+            msg = stream.next(), if pending_input.is_none() => match msg {
+                Some(Ok(Message::Binary(data))) => {
+                    if let Err(TrySendError::Full(data)) = input.try_send(data) {
+                        pending_input = Some(data);
+                    }
+                }
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(size) = parse_size(text.split_whitespace()) {
+                        attached.session.resize(size);
+                    }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break Outcome::ClientGone,
+            }
+        }
+    }
 }
 
 enum Outcome {

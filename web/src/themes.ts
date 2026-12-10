@@ -8,6 +8,7 @@ export interface ThemePair {
 
 export interface PageConfig {
   authed?: boolean;
+  persist?: boolean;
   version?: string;
   fontSize?: number;
   theme?: Theme;

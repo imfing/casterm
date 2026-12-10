@@ -9,7 +9,7 @@ import {
 import { installSettings, loadSettings } from './settings';
 import {
   applyTheme, cellPx, encodeColorSchemeReport, encodeMode2048Resize, initTerminal, measure,
-  resizeTerminal, viewportPx, vt, vtWrite,
+  resetTerminal, resizeTerminal, viewportPx, vt, vtWrite,
 } from './terminal';
 import { fetchThemes, resolveTheme, resolveThemeSpec, type Theme, type ThemePair } from './themes';
 import { loadWasm } from './wasm';
@@ -24,6 +24,23 @@ let queryTheme: ThemePair | undefined;
 let activeTheme: Theme;
 let lastPxw = 0;
 let lastPxh = 0;
+let seenBytes = 0;
+let replaying = false;
+
+const VALID_SID = /^[A-Za-z0-9_-]{1,64}$/;
+function initSessionId(): string | null {
+  if (!cfg?.persist) return null;
+  const existing = query.get('s');
+  if (existing && VALID_SID.test(existing)) return existing;
+  const buf = new Uint8Array(8);
+  crypto.getRandomValues(buf);
+  const id = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+  const url = new URL(location.href);
+  url.searchParams.set('s', id);
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  return id;
+}
+const sessionId = initSessionId();
 
 const savedThemePair = (): ThemePair | undefined =>
   settings.themeColors ? { dark: settings.themeColors, light: settings.themeLightColors } : undefined;
@@ -177,9 +194,9 @@ const settingsOpen = installSettings(settings, {
   onClose: focusInput,
 });
 
-// Reloading or closing kills the shell, so ask first while one is attached.
+// Reloading or closing kills ephemeral shells, so ask first unless --persist is enabled.
 window.addEventListener('beforeunload', (e) => {
-  if (attached()) { e.preventDefault(); e.returnValue = ''; }
+  if (attached() && !cfg?.persist) { e.preventDefault(); e.returnValue = ''; }
 });
 
 lightMedia?.addEventListener('change', () => {
@@ -199,13 +216,70 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => refit(), 100);
 });
 
+const sleepOrOnline = (ms: number) => new Promise<void>((resolve) => {
+  const done = () => { clearTimeout(t); window.removeEventListener('online', done); resolve(); };
+  const t = setTimeout(done, ms);
+  window.addEventListener('online', done, { once: true });
+});
+
+function handleControl(msg: string) {
+  if (msg.startsWith('replay ')) {
+    const parts = msg.split(' ');
+    replaying = true;
+    seenBytes = Number(parts[1]) || 0;
+    if (parts[2] === '1') {
+      onProgress('remove', 0);
+      resetTerminal(activeTheme);
+    }
+  } else if (msg === 'live') {
+    replaying = false;
+    render(true);
+  }
+}
+
 async function connect() {
-  setStatus(`${vt.cols}×${vt.rows}`, true);
-  [lastPxw, lastPxh] = viewportPx();
-  await openShell(vt.cols, vt.rows, lastPxw, lastPxh, queryCwd, write);
-  onProgress('remove', 0);
-  write(utf8.encode('\r\n\x1b[2m[process exited, reload for a new shell]\x1b[0m'));
-  setStatus('exited');
+  const onData = (data: Uint8Array) => {
+    seenBytes += data.byteLength;
+    write(data);
+  };
+  let everOpened = false;
+  let backoff = 500;
+  for (;;) {
+    replaying = false;
+    [lastPxw, lastPxh] = viewportPx();
+    const res = await openShell({
+      cols: vt.cols,
+      rows: vt.rows,
+      pxw: lastPxw,
+      pxh: lastPxh,
+      cwd: queryCwd,
+      sessionId,
+      after: seenBytes,
+      onOpen() {
+        everOpened = true;
+        backoff = 500;
+        setStatus(`${vt.cols}×${vt.rows}`, true);
+      },
+      onData,
+      onControl: handleControl,
+    });
+    if (!res.opened && !everOpened) throw new Error('unreachable');
+    if (!sessionId || res.code === 1000) {
+      onProgress('remove', 0);
+      write(utf8.encode('\r\n\x1b[2m[process exited, reload for a new shell]\x1b[0m'));
+      setStatus('exited');
+      return;
+    }
+    if (res.code === 1001) {
+      onProgress('remove', 0);
+      write(utf8.encode('\r\n\x1b[2m[server stopped, reload once restarted]\x1b[0m'));
+      setStatus('disconnected');
+      return;
+    }
+    setStatus('reconnecting…');
+    await sleepOrOnline(backoff);
+    backoff = Math.min(5000, backoff * 2);
+  }
 }
 
 const HINTS: Record<string, [string, string]> = {
@@ -241,13 +315,13 @@ function fail(err: Error) {
       }
     }
     initTerminal(activeTheme, {
-      writePty: send,
+      writePty: (d) => { if (!replaying) send(d); },
       titleChanged: markTitleDirty,
       pwdChanged: markPwdDirty,
-      bell: onBell,
-      desktopNotification: onNotification,
+      bell: () => { if (!replaying) onBell(); },
+      desktopNotification: (t, b) => { if (!replaying) onNotification(t, b); },
       progressReport: onProgress,
-      clipboardWrite: copyText,
+      clipboardWrite: (t) => { if (!replaying) copyText(t); },
       version: cfg?.version,
     });
     buildRows();

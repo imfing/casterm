@@ -186,7 +186,12 @@ async fn auth_and_ws_reject_bad_cookie_and_bad_size() {
         401
     );
 
-    for bad_path in ["/ws", "/ws?cols=0&rows=24", "/ws?cols=80&rows=nope"] {
+    for bad_path in [
+        "/ws",
+        "/ws?cols=0&rows=24",
+        "/ws?cols=80&rows=nope",
+        "/ws?cols=80&rows=24&s=../bad",
+    ] {
         assert_eq!(
             raw_get(
                 &server,

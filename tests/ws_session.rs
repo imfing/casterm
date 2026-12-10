@@ -27,11 +27,17 @@ fn script(unix: &'static str, windows: &'static str) -> [&'static str; 3] {
     }
 }
 
-async fn start(command: &[&str]) -> casterm::Server {
-    let mut args = vec!["casterm", "--port", "0", "--no-browser", "--"];
+async fn start_with(extra: &[&str], command: &[&str]) -> casterm::Server {
+    let mut args = vec!["casterm", "--port", "0", "--no-browser"];
+    args.extend_from_slice(extra);
+    args.push("--");
     args.extend_from_slice(command);
     let config = Cli::try_parse_from(args).unwrap().into_config().unwrap();
     casterm::run(config).await.unwrap()
+}
+
+async fn start(command: &[&str]) -> casterm::Server {
+    start_with(&[], command).await
 }
 
 async fn connect_query(server: &casterm::Server, query: &str) -> Ws {
@@ -147,6 +153,143 @@ async fn ws_cwd_and_pixel_params_start_shell_in_requested_dir() {
 
     server.shutdown();
     server.wait().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn persist_reattaches_with_replay_incremental_and_multi_client() {
+    let server = start_with(
+        &["--persist"],
+        &[
+            "sh",
+            "-c",
+            "stty -echo; echo first-line; read a; echo got-a:$a; read b; echo got-b:$b",
+        ],
+    )
+    .await;
+
+    // 1. First client attaches, reads initial output, then detaches.
+    let mut c1 = connect_query(&server, "cols=80&rows=24&s=work").await;
+    let mut out1 = Vec::new();
+    read_until(&mut c1, &mut out1, "first-line").await;
+    let seen_after_c1 = out1.len();
+    drop(c1);
+
+    // 2. Full reload reattach (after=0) receives replay framing + prior output and drives the same shell.
+    let mut c2 = connect_query(&server, "cols=80&rows=24&s=work").await;
+    let mut controls2 = Vec::new();
+    let mut out2 = Vec::new();
+    timeout(DEADLINE, async {
+        while !controls2.iter().any(|m| m == "live") {
+            match c2.next().await.unwrap().unwrap() {
+                Message::Text(t) => controls2.push(t.to_string()),
+                Message::Binary(b) => out2.extend_from_slice(&b),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("c2 replay and live");
+    assert_eq!(controls2[0], "replay 0 0");
+    assert_eq!(controls2[1], "live");
+    assert!(String::from_utf8_lossy(&out2).contains("first-line"));
+
+    c2.send(Message::Binary(Bytes::from_static(b"alpha\n")))
+        .await
+        .unwrap();
+    read_until(&mut c2, &mut out2, "got-a:alpha").await;
+
+    // 3. Multi-client + incremental attach: c3 joins concurrently at c1's offset and only gets missed bytes.
+    let mut c3 = connect_query(
+        &server,
+        &format!("cols=80&rows=24&s=work&after={seen_after_c1}"),
+    )
+    .await;
+    let mut controls3 = Vec::new();
+    let mut out3 = Vec::new();
+    timeout(DEADLINE, async {
+        while !controls3.iter().any(|m| m == "live") {
+            match c3.next().await.unwrap().unwrap() {
+                Message::Text(t) => controls3.push(t.to_string()),
+                Message::Binary(b) => out3.extend_from_slice(&b),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("c3 incremental replay");
+    assert_eq!(controls3[0], format!("replay {seen_after_c1} 0"));
+    assert_eq!(controls3[1], "live");
+    let text3 = String::from_utf8_lossy(&out3);
+    assert!(
+        !text3.contains("first-line"),
+        "should not replay already-seen bytes: {text3:?}"
+    );
+    assert!(
+        text3.contains("got-a:alpha"),
+        "missing missed bytes: {text3:?}"
+    );
+
+    // 4. Both c2 and c3 receive live output simultaneously when c3 sends input.
+    c3.send(Message::Binary(Bytes::from_static(b"beta\n")))
+        .await
+        .unwrap();
+    read_until(&mut c2, &mut out2, "got-b:beta").await;
+    read_until(&mut c3, &mut out3, "got-b:beta").await;
+
+    server.shutdown();
+    timeout(DEADLINE, server.wait()).await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn persist_delivers_final_output_if_shell_exits_while_detached() {
+    let server = start_with(
+        &["--persist"],
+        &[
+            "sh",
+            "-c",
+            "echo started; sleep 0.25; echo finished-while-away",
+        ],
+    )
+    .await;
+
+    let mut c1 = connect_query(&server, "cols=80&rows=24&s=job").await;
+    let mut out1 = Vec::new();
+    read_until(&mut c1, &mut out1, "started").await;
+    drop(c1);
+
+    // Let the command finish while nobody is attached.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut c2 = connect_query(&server, "cols=80&rows=24&s=job").await;
+    let mut out2 = Vec::new();
+    let mut close_code = None;
+    timeout(DEADLINE, async {
+        while let Some(msg) = c2.next().await {
+            match msg.unwrap() {
+                Message::Binary(b) => out2.extend_from_slice(&b),
+                Message::Close(Some(cf)) => {
+                    close_code = Some(u16::from(cf.code));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("c2 sees exit");
+    let text2 = String::from_utf8_lossy(&out2);
+    assert!(text2.contains("finished-while-away"), "{text2:?}");
+    assert_eq!(close_code, Some(1000));
+
+    // Reconnecting after observing exit starts a fresh shell.
+    let mut c3 = connect_query(&server, "cols=80&rows=24&s=job").await;
+    let mut out3 = Vec::new();
+    read_until(&mut c3, &mut out3, "started").await;
+
+    server.shutdown();
+    timeout(DEADLINE, server.wait()).await.unwrap().unwrap();
 }
 
 #[tokio::test]

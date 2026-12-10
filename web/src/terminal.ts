@@ -370,6 +370,13 @@ export function resizeTerminal(cols: number, rows: number) {
   ex.ghostty_terminal_resize!(vt.term, cols, rows, cw, ch);
 }
 
+/** Resets VT state before replaying a wrapped server ring buffer on reconnect. */
+export function resetTerminal(theme: Theme) {
+  if (!vt.term) return;
+  ex.ghostty_terminal_reset!(vt.term);
+  applyTheme(theme);
+}
+
 /** Feeds a pointer press/drag/release/autoscroll event into libghostty's selection gesture engine. */
 export function selectionEvent(
   kind: SelectionEventKind,

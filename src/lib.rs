@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod pty;
 pub mod server;
+pub mod session;
 pub mod themes;
 
 use std::ffi::OsString;
@@ -25,6 +26,7 @@ pub struct Config {
     pub host: IpAddr,
     pub port: u16,
     pub open_browser: bool,
+    pub persist: bool,
     pub font_size: u16,
     pub theme: ThemeChoice,
     pub command: Vec<OsString>,

@@ -4,6 +4,25 @@ let ws: WebSocket | null = null;
 
 export const attached = () => ws !== null;
 
+export interface ShellOptions {
+  cols: number;
+  rows: number;
+  pxw: number;
+  pxh: number;
+  cwd?: string | null;
+  sessionId?: string | null;
+  after?: number;
+  onOpen?(): void;
+  onData(data: Uint8Array): void;
+  onControl?(msg: string): void;
+}
+
+export interface ShellClose {
+  opened: boolean;
+  code: number;
+  reason: string;
+}
+
 /** Binary frames are pty input; text frames are reserved for control messages. */
 export function send(data: Uint8Array | string | null | undefined) {
   if (!data || ws?.readyState !== WebSocket.OPEN) return;
@@ -14,28 +33,36 @@ export function resize(cols: number, rows: number, pxw = 0, pxh = 0) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(`${cols} ${rows} ${pxw} ${pxh}`);
 }
 
-/** Spawns a shell on the server and streams its output; resolves when the shell or connection ends. */
-export function openShell(
-  cols: number,
-  rows: number,
-  pxw: number,
-  pxh: number,
-  cwd: string | null,
-  onData: (d: Uint8Array) => void,
-) {
-  return new Promise<void>((resolve, reject) => {
+/** Spawns or attaches to a shell on the server and streams its output until the socket closes. */
+export function openShell(opts: ShellOptions): Promise<ShellClose> {
+  return new Promise((resolve) => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const q = new URLSearchParams({ cols: String(cols), rows: String(rows), pxw: String(pxw), pxh: String(pxh) });
-    if (cwd) q.set('cwd', cwd);
+    const q = new URLSearchParams({
+      cols: String(opts.cols),
+      rows: String(opts.rows),
+      pxw: String(opts.pxw),
+      pxh: String(opts.pxh),
+    });
+    if (opts.cwd) q.set('cwd', opts.cwd);
+    if (opts.sessionId) {
+      q.set('s', opts.sessionId);
+      if (opts.after) q.set('after', String(opts.after));
+    }
     const s = new WebSocket(`${proto}://${location.host}/ws?${q.toString()}`);
     s.binaryType = 'arraybuffer';
-    s.onopen = () => { ws = s; };
-    s.onmessage = (e) => onData(new Uint8Array(e.data as ArrayBuffer));
-    s.onclose = () => {
-      const opened = ws !== null;
-      ws = null;
-      if (!opened) reject(new Error('unreachable'));
-      else resolve();
+    let opened = false;
+    s.onopen = () => {
+      opened = true;
+      ws = s;
+      opts.onOpen?.();
+    };
+    s.onmessage = (e) => {
+      if (typeof e.data === 'string') opts.onControl?.(e.data);
+      else opts.onData(new Uint8Array(e.data as ArrayBuffer));
+    };
+    s.onclose = (e) => {
+      if (ws === s) ws = null;
+      resolve({ opened, code: e.code, reason: e.reason });
     };
   });
 }

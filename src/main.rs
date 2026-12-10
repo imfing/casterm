@@ -31,6 +31,7 @@ async fn run() -> ExitCode {
     };
     let host = config.host;
     let open_browser = config.open_browser;
+    let persist = config.persist;
 
     let server = match casterm::run(config).await {
         Ok(s) => s,
@@ -47,8 +48,9 @@ async fn run() -> ExitCode {
         );
     }
 
+    let mode = if persist { ", persist" } else { "" };
     println!(
-        "{}\nshell: {} in {}, TERM={}  (Ctrl+C to stop)",
+        "{}\nshell: {} in {}, TERM={}{mode}  (Ctrl+C to stop)",
         server.url,
         server.shell.display_command(),
         server.shell.cwd.display(),
