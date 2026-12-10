@@ -1,17 +1,24 @@
 import { inputEl, statusEl, utf8 } from './dom';
 import { focusInput, installInput } from './input';
 import { attached, openShell, resize, send } from './net';
-import { buildRows, markTitleDirty, render, schedule, setCursorStyle } from './render';
+import { buildRows, markPwdDirty, markTitleDirty, render, schedule, setCursorStyle } from './render';
 import { installSettings, loadSettings } from './settings';
-import { applyTheme, initTerminal, measure, resizeTerminal, vt, vtWrite } from './terminal';
+import {
+  applyTheme, cellPx, encodeColorSchemeReport, encodeMode2048Resize, initTerminal, measure,
+  resizeTerminal, viewportPx, vt, vtWrite,
+} from './terminal';
 import { fetchThemes, resolveTheme, type Theme } from './themes';
 import { loadWasm } from './wasm';
 
 const cfg = window.__CASTERM__;
-const queryThemeName = new URLSearchParams(location.search).get('theme');
+const query = new URLSearchParams(location.search);
+const queryThemeName = query.get('theme');
+const queryCwd = query.get('cwd');
 const lightMedia = window.matchMedia?.('(prefers-color-scheme: light)');
 const settings = loadSettings();
 let queryTheme: Theme | undefined;
+let lastPxw = 0;
+let lastPxh = 0;
 
 const currentTheme = () => resolveTheme(cfg, queryTheme, settings.themeColors, !!lightMedia?.matches);
 const currentFontSize = () => settings.fontSize ?? cfg?.fontSize ?? 14;
@@ -35,10 +42,17 @@ installInput();
 function refit(forceRender = false) {
   if (!vt.term) return;
   const [c, r] = measure();
-  if (c !== vt.cols || r !== vt.rows) {
+  const [cw, ch] = cellPx();
+  const pxw = Math.min(65535, c * cw);
+  const pxh = Math.min(65535, r * ch);
+  const gridChanged = c !== vt.cols || r !== vt.rows;
+  if (gridChanged || pxw !== lastPxw || pxh !== lastPxh) {
+    lastPxw = pxw;
+    lastPxh = pxh;
     resizeTerminal(c, r);
-    buildRows();
-    resize(c, r);
+    if (gridChanged) buildRows();
+    resize(c, r, pxw, pxh);
+    send(encodeMode2048Resize());
     if (attached()) statusEl.textContent = `${c}×${r}`;
     render(true);
   } else if (forceRender) {
@@ -53,7 +67,7 @@ const settingsOpen = installSettings(settings, {
     applyPageChrome(theme, currentFontSize());
     setCursorStyle(settings.cursorStyle ?? 'block');
     if (vt.term) {
-      applyTheme(theme);
+      if (applyTheme(theme)) send(encodeColorSchemeReport());
       refit(true);
     }
   },
@@ -85,7 +99,7 @@ lightMedia?.addEventListener('change', () => {
   if (!vt.term || queryTheme || settings.themeColors || !cfg?.themeLight) return;
   const theme = currentTheme();
   applyPageChrome(theme, currentFontSize());
-  applyTheme(theme);
+  if (applyTheme(theme)) send(encodeColorSchemeReport());
   render(true);
 });
 
@@ -97,7 +111,8 @@ window.addEventListener('resize', () => {
 
 async function connect() {
   statusEl.textContent = `${vt.cols}×${vt.rows}`;
-  await openShell(vt.cols, vt.rows, write);
+  [lastPxw, lastPxh] = viewportPx();
+  await openShell(vt.cols, vt.rows, lastPxw, lastPxh, queryCwd, write);
   write(utf8.encode('\r\n\x1b[2m[process exited, reload for a new shell]\x1b[0m'));
   statusEl.textContent = 'exited';
 }
@@ -131,7 +146,13 @@ function fail(err: Error) {
       queryTheme = themes.get(queryThemeName.trim().toLowerCase().replace(/[ _]/g, '-'));
       if (queryTheme) applyPageChrome(queryTheme, currentFontSize());
     }
-    initTerminal(currentTheme(), { writePty: send, titleChanged: markTitleDirty, clipboardWrite: copyText });
+    initTerminal(currentTheme(), {
+      writePty: send,
+      titleChanged: markTitleDirty,
+      pwdChanged: markPwdDirty,
+      clipboardWrite: copyText,
+      version: cfg?.version,
+    });
     buildRows();
     render(true);
     if (!settingsOpen) focusInput();

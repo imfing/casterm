@@ -1,7 +1,8 @@
 import { inputEl, isMac, settingsEl, termEl, utf8 } from './dom';
+import { isSafeLinkUrl, type LinkMatch } from './fidelity';
 import { send } from './net';
 import { render, schedule } from './render';
-import { at, decMode, hover, linkAt, scroll, setOpt, termGet, vt } from './terminal';
+import { at, decMode, encodeFocus, hover, linkAt, scroll, setOpt, termGet, vt } from './terminal';
 import { E, F, bytes, ex, type, view, type WasmFn } from './wasm';
 
 type KeyAction = 'PRESS' | 'REPEAT' | 'RELEASE';
@@ -130,18 +131,30 @@ export function installInput() {
     send(decMode(2004) ? `\x1b[200~${text}\x1b[201~` : text);
   });
 
-  // Unfocused terminals show a hollow cursor.
-  for (const ev of ['focus', 'blur']) inputEl.addEventListener(ev, () => vt.term && render());
+  // Unfocused terminals show a hollow cursor and report focus changes under DEC mode 1004.
+  let termFocused = false;
+  const syncFocus = () => {
+    const next = document.activeElement === inputEl && document.hasFocus();
+    if (next !== termFocused) {
+      termFocused = next;
+      send(encodeFocus(next));
+    }
+    if (vt.term) render();
+  };
+  for (const ev of ['focus', 'blur']) {
+    inputEl.addEventListener(ev, syncFocus);
+    window.addEventListener(ev, syncFocus);
+  }
   // Cmd/Ctrl+click opens links even when the app owns the mouse, like Ghostty.
   let linkClick = false;
   termEl.addEventListener('pointerdown', (e) => {
     linkClick = false;
     if (vt.term && linkMod(e) && e.button === 0) {
-      const url = linkAt(...cellAt(e));
-      if (url) {
+      const match = linkAt(...cellAt(e));
+      if (match && isSafeLinkUrl(match.url)) {
         e.preventDefault();
         linkClick = true;
-        window.open(url, '_blank', 'noopener');
+        window.open(match.url, '_blank', 'noopener');
         return;
       }
     }
@@ -157,15 +170,38 @@ export function installInput() {
     else if (!getSelection()?.toString()) focusInput();
   });
   let hoverCell = '';
+  const clearHover = () => {
+    if (!hover.match) return;
+    hover.match = null;
+    termEl.title = '';
+    hoverCell = '';
+    schedule();
+  };
   window.addEventListener('keyup', (e) => {
-    if (hover.link && (isMac ? e.key === 'Meta' : e.key === 'Control')) { hover.link = termEl.title = hoverCell = ''; schedule(); }
+    if (isMac ? e.key === 'Meta' : e.key === 'Control') clearHover();
   });
+  window.addEventListener('blur', clearHover);
+  termEl.addEventListener('pointerleave', clearHover);
+  const sameLink = (a: LinkMatch | null, b: LinkMatch | null) => {
+    if (a === b) return true;
+    if (!a || !b || a.url !== b.url || a.spans.size !== b.spans.size) return false;
+    for (const [row, [s, e]] of a.spans) {
+      const other = b.spans.get(row);
+      if (!other || other[0] !== s || other[1] !== e) return false;
+    }
+    return true;
+  };
   termEl.addEventListener('pointermove', (e) => {
     const cell = vt.term && linkMod(e) && !e.buttons ? cellAt(e).join() : '';
     if (cell !== hoverCell) {
       hoverCell = cell;
-      const link = cell ? linkAt(...cellAt(e)) : '';
-      if (link !== hover.link) { hover.link = link; termEl.title = link; schedule(); }
+      const found = cell ? linkAt(...cellAt(e)) : null;
+      const next = found && isSafeLinkUrl(found.url) ? found : null;
+      if (!sameLink(next, hover.match)) {
+        hover.match = next;
+        termEl.title = next?.url ?? '';
+        schedule();
+      }
     }
     if (!reportingMouse(e)) return;
     const held = e.buttons & 1 ? 'LEFT' : e.buttons & 4 ? 'MIDDLE' : e.buttons & 2 ? 'RIGHT' : null;

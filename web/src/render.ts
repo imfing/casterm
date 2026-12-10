@@ -1,6 +1,7 @@
 import { sprite } from './blocks';
-import { cursorEl, inputEl, termEl } from './dom';
-import { at, hover, readTitle, termGet, vt } from './terminal';
+import { cursorEl, inputEl, statusEl, termEl } from './dom';
+import { dimHex, pwdTitle } from './fidelity';
+import { at, hover, readPwd, readTitle, termGet, vt } from './terminal';
 import { E, F, ex, type, view } from './wasm';
 
 export type CursorStyle = 'block' | 'bar' | 'underline' | 'auto';
@@ -8,7 +9,11 @@ export type CursorStyle = 'block' | 'bar' | 'underline' | 'auto';
 let rowEls: HTMLDivElement[] = [];
 let scheduled = false;
 let titleDirty = false;
+let pwdDirty = false;
+let currentTitle = '';
+let currentPwd = '';
 let cursorStyle: CursorStyle = 'block';
+let prevHoverSpans: ReadonlyMap<number, readonly [number, number]> | null = null;
 let shapeNames: Record<number, string> | undefined;
 let styleNames: Record<number, string> | undefined;
 let underlineStyles: Record<number, string> | undefined;
@@ -38,6 +43,11 @@ export function markTitleDirty() {
   schedule();
 }
 
+export function markPwdDirty() {
+  pwdDirty = true;
+  schedule();
+}
+
 function cellColor(kind: number) {
   const out = vt.scratch + at.out;
   const rc = ex.ghostty_render_state_row_cells_get!(view().getUint32(vt.cellsSlot, true), kind, out);
@@ -50,6 +60,10 @@ export function render(forceAll = false) {
   const S = vt.scratch + at.out, ST = vt.scratch + at.style, G = vt.scratch + at.graph;
   const CELLS = type('GhosttyRenderStateRowCellsData').values;
   const BITS = type('GhosttyStyleFlags').bits;
+  const COLOR_TAG = type('GhosttyStyleColorTag').values;
+  const ulColorOff = F('GhosttyStyle', 'underline_color');
+  const styleFlagsOff = F('GhosttyStyle', 'flags');
+  const paletteOff = F('GhosttyRenderStateColors', 'palette');
   const flag = (flags: number, f: string) => (flags >> BITS[f]!.lsb) & ((1 << BITS[f]!.width) - 1);
   // CSS has no single/double distinction beyond `double`; SINGLE maps to the default solid line.
   underlineStyles ??= invert(type('GhosttySgrUnderline').values, (k) =>
@@ -69,16 +83,22 @@ export function render(forceAll = false) {
   const iter = view().getUint32(vt.iterSlot, true);
   let y = 0;
   while (ex.ghostty_render_state_row_iterator_next!(iter)) {
-    const rowEl = rowEls[y++];
+    const rowIdx = y++;
+    const rowEl = rowEls[rowIdx];
     if (!rowEl) break;
+    const curHover = hover.match?.spans.get(rowIdx);
+    const prevHover = prevHoverSpans?.get(rowIdx);
+    const hoverChanged = curHover?.[0] !== prevHover?.[0] || curHover?.[1] !== prevHover?.[1];
     ex.ghostty_render_state_row_get!(iter, E('GhosttyRenderStateRowData', 'DIRTY'), S);
-    if (!forceAll && !view().getUint8(S)) continue;
+    if (!forceAll && !hoverChanged && !view().getUint8(S)) continue;
     ex.ghostty_render_state_row_get!(iter, E('GhosttyRenderStateRowData', 'CELLS'), vt.cellsSlot);
     const cells = view().getUint32(vt.cellsSlot, true);
 
     let html = '', runKey: string | null = null, runText = '', skipTail = false;
+    let x = -1;
     const flush = () => { if (runText) html += `<span style="${runKey}">${esc(runText)}</span>`; runText = ''; };
     while (ex.ghostty_render_state_row_cells_next!(cells)) {
+      x++;
       ex.ghostty_render_state_row_cells_get!(cells, CELLS.GRAPHEMES_LEN!, S);
       const len = view().getUint32(S, true);
       if (len === 0 && skipTail) { skipTail = false; continue; }
@@ -96,16 +116,26 @@ export function render(forceAll = false) {
         skipTail = wide;
       }
       ex.ghostty_render_state_row_cells_get!(cells, CELLS.STYLE!, ST);
-      const flags = view().getUint16(ST + F('GhosttyStyle', 'flags'), true);
+      const flags = view().getUint16(ST + styleFlagsOff, true);
       const b = (f: string) => flag(flags, f);
       let fg = cellColor(CELLS.FG_COLOR!) || defFg;
       let bg = cellColor(CELLS.BG_COLOR!) || defBg;
       if (b('inverse')) [fg, bg] = [bg, fg];
-      if (b('invisible')) fg = bg;
+      const invisible = !!b('invisible');
+      if (invisible) fg = bg;
+      else if (b('faint')) fg = dimHex(fg, bg);
       const ul = b('underline');
-      const deco = [ul ? 'underline' : '', b('strikethrough') ? 'line-through' : '', b('overline') ? 'overline' : ''].join(' ').trim() + (ul ? underlineStyles[ul] : '');
+      const hoverUl = curHover !== undefined && x >= curHover[0] && x < curHover[1];
+      let ulColor = '';
+      if (ul && !invisible) {
+        const uPtr = ST + ulColorOff;
+        const uTag = view().getUint8(uPtr);
+        if (uTag === COLOR_TAG.RGB) ulColor = hex(uPtr + 1);
+        else if (uTag === COLOR_TAG.PALETTE) ulColor = hex(colorsPtr + paletteOff + view().getUint8(uPtr + 1) * 3);
+      }
+      const deco = [ul || hoverUl ? 'underline' : '', b('strikethrough') ? 'line-through' : '', b('overline') ? 'overline' : ''].join(' ').trim() + (ul ? underlineStyles[ul] : '');
       const key = `color:${fg};background:${bg}` + (b('bold') ? ';font-weight:bold' : '') + (b('italic') ? ';font-style:italic' : '') +
-        (b('faint') ? ';opacity:.6' : '') + (deco ? `;text-decoration:${deco}` : '');
+        (deco ? `;text-decoration:${deco}` : '') + (ulColor ? `;text-decoration-color:${ulColor}` : '');
       const cp = text.codePointAt(0)!;
       const drawn = text.length === 1 ? sprite(cp, fg, bg, vt.cw, vt.ch) : null;
       if (drawn) {
@@ -126,6 +156,7 @@ export function render(forceAll = false) {
     flush();
     rowEl.innerHTML = html;
   }
+  prevHoverSpans = hover.match?.spans ?? null;
 
   const C = 'GhosttyRenderStateCursor';
   view().setUint32(S, type(C).size, true);
@@ -149,14 +180,16 @@ export function render(forceAll = false) {
   cursorEl.dataset.style = focused ? (cursorStyle === 'auto' ? vtStyle : cursorStyle) : 'block_hollow';
   cursorEl.classList.toggle('blink', focused && !!view().getUint8(S + F(C, 'blinking')));
 
-  if (titleDirty) {
-    titleDirty = false;
-    document.title = readTitle() || DEFAULT_TITLE;
+  if (titleDirty || pwdDirty) {
+    if (titleDirty) { currentTitle = readTitle(); titleDirty = false; }
+    if (pwdDirty) { currentPwd = readPwd(); pwdDirty = false; }
+    document.title = currentTitle || pwdTitle(currentPwd) || DEFAULT_TITLE;
+    statusEl.title = currentPwd ? `${currentPwd} — Settings` : 'Settings';
   }
 
   shapeNames ??= invert(type('GhosttyMouseShape').values, (k) => k.toLowerCase().replace(/_/g, '-'));
   const shape = shapeNames[termGet('MOUSE_SHAPE')];
-  termEl.style.cursor = hover.link ? 'pointer' : !shape || shape === 'default' ? 'text' : shape;
+  termEl.style.cursor = hover.match ? 'pointer' : !shape || shape === 'default' ? 'text' : shape;
 
   ex.ghostty_render_state_clean!(vt.rs);
 }

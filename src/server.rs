@@ -2,10 +2,12 @@
 //!
 //! GET /auth/{token}      Sets an HttpOnly SameSite=Strict session cookie and redirects to `/`.
 //! GET /ws?cols=C&rows=R  WebSocket, one shell per connection (authenticated by session cookie).
-//!                        Binary frames carry raw PTY I/O; text frames (`"COLS ROWS"`) resize.
+//!                        Optional `&pxw=W&pxh=H&cwd=PATH` set initial pixel size and working dir.
+//!                        Binary frames carry raw PTY I/O; text frames (`"COLS ROWS [PXW PXH]"`) resize.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -32,10 +34,10 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::Config;
 use crate::cli::display_host;
 use crate::pty::{PtySession, ShellSpec, WinSize};
 use crate::themes::{self, ThemeChoice};
+use crate::{Config, VERSION};
 
 #[derive(RustEmbed)]
 #[folder = "web/public"]
@@ -330,6 +332,7 @@ fn csp(nonce: &str, host: Option<&str>) -> String {
 #[serde(rename_all = "camelCase")]
 struct PageConfig<'a> {
     authed: bool,
+    version: &'static str,
     font_size: u16,
     theme: [&'a str; 19],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -405,6 +408,7 @@ async fn index(State(app): State<Arc<AppState>>, headers: HeaderMap) -> Response
     };
     let page = PageConfig {
         authed: app.cookie_ok(&headers),
+        version: VERSION,
         font_size: app.font_size,
         theme: app.theme.dark.to_array(),
         theme_light: app.theme.light.as_ref().map(|t| t.to_array()),
@@ -496,13 +500,29 @@ fn parse_size<'a>(mut it: impl Iterator<Item = &'a str>) -> Option<WinSize> {
     if cols == 0 || rows == 0 {
         return None;
     }
-    Some(WinSize::cells(cols.min(MAX_DIM), rows.min(MAX_DIM)))
+    let (pxw, pxh) = match (it.next(), it.next(), it.next()) {
+        (None, None, None) => (0, 0),
+        (Some(w), Some(h), None) => (w.parse().ok()?, h.parse().ok()?),
+        _ => return None,
+    };
+    Some(WinSize::with_pixels(
+        cols.min(MAX_DIM),
+        rows.min(MAX_DIM),
+        pxw,
+        pxh,
+    ))
 }
 
 #[derive(Deserialize)]
 struct WsQuery {
     cols: u16,
     rows: u16,
+    #[serde(default)]
+    pxw: u16,
+    #[serde(default)]
+    pxh: u16,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 async fn ws_handler(
@@ -517,19 +537,26 @@ async fn ws_handler(
     if !app.cookie_ok(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Ok(Query(WsQuery { cols, rows })) = query else {
+    let Ok(Query(WsQuery {
+        cols,
+        rows,
+        pxw,
+        pxh,
+        cwd,
+    })) = query
+    else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     if cols == 0 || rows == 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let size = WinSize::cells(cols.min(MAX_DIM), rows.min(MAX_DIM));
+    let size = WinSize::with_pixels(cols.min(MAX_DIM), rows.min(MAX_DIM), pxw, pxh);
     let up = match up {
         Ok(up) => up,
         Err(rejection) => return rejection.into_response(),
     };
     up.on_upgrade(move |mut sock| async move {
-        if let Err(e) = run_session(&app, &mut sock, size).await {
+        if let Err(e) = run_session(&app, &mut sock, size, cwd).await {
             let _ = sock
                 .send(Message::Close(Some(CloseFrame {
                     code: close_code::ERROR,
@@ -540,8 +567,19 @@ async fn ws_handler(
     })
 }
 
-async fn run_session(app: &AppState, sock: &mut WebSocket, size: WinSize) -> Result<()> {
-    let spec = app.shell.clone();
+async fn run_session(
+    app: &AppState,
+    sock: &mut WebSocket,
+    size: WinSize,
+    cwd: Option<String>,
+) -> Result<()> {
+    let mut spec = app.shell.clone();
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.is_dir() {
+            spec.cwd = path;
+        }
+    }
     let mut pty = tokio::task::spawn_blocking(move || PtySession::spawn(&spec, size))
         .await
         .context("spawn task panicked")??;
@@ -716,9 +754,16 @@ mod tests {
             Some(WinSize::cells(80, 24))
         );
         assert_eq!(
+            parse_size("80 24 720 432".split_whitespace()),
+            Some(WinSize::with_pixels(80, 24, 720, 432))
+        );
+        assert_eq!(
             parse_size("9999 5000".split_whitespace()),
             Some(WinSize::cells(MAX_DIM, MAX_DIM))
         );
+        assert_eq!(parse_size("80 24 720".split_whitespace()), None);
+        assert_eq!(parse_size("80 24 720 432 1".split_whitespace()), None);
+        assert_eq!(parse_size("80 24 a b".split_whitespace()), None);
         assert_eq!(parse_size("0 24".split_whitespace()), None);
         assert_eq!(parse_size("80".split_whitespace()), None);
         assert_eq!(parse_size("a b".split_whitespace()), None);

@@ -76,6 +76,7 @@ async fn index_injects_config_and_security_headers() {
     assert!(!body.contains("<!-- casterm:config -->"));
     assert!(body.contains("window.__CASTERM__ = "));
     assert!(body.contains("\"authed\":false"));
+    assert!(body.contains(&format!("\"version\":\"{}\"", casterm::VERSION)));
     assert!(body.contains("\"fontSize\":16"));
     assert!(body.contains("\"theme\":[\"#282c34\""));
     assert!(body.contains("\"themeLight\":[\"#ffffff\""));

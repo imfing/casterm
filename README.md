@@ -92,10 +92,10 @@ You can also override a tab's theme in the URL query string (e.g. `/?theme=dracu
 
 `GET /auth/<token>` sets the session cookie and redirects (`303`) to `/`.
 
-`GET /ws?cols=<COLS>&rows=<ROWS>` opens one PTY per WebSocket connection (requires the session cookie):
+`GET /ws?cols=<COLS>&rows=<ROWS>[&pxw=<PXW>&pxh=<PXH>&cwd=<DIR>]` opens one PTY per WebSocket connection (requires the session cookie):
 
 1. Binary frames carry raw PTY bytes in both directions.
-2. Text frames `"<COLS> <ROWS>"` resize the PTY.
+2. Text frames `"<COLS> <ROWS>"` or `"<COLS> <ROWS> <PXW> <PXH>"` resize the PTY.
 
 ## Development
 

@@ -3,6 +3,7 @@ export type Theme = readonly string[];
 
 export interface PageConfig {
   authed?: boolean;
+  version?: string;
   fontSize?: number;
   theme?: Theme;
   themeLight?: Theme;

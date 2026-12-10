@@ -27,11 +27,27 @@ pub(crate) const KILL_REAP: Duration = Duration::from_millis(500);
 pub struct WinSize {
     pub cols: u16,
     pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
 }
 
 impl WinSize {
     pub fn cells(cols: u16, rows: u16) -> Self {
-        Self { cols, rows }
+        Self {
+            cols,
+            rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    pub fn with_pixels(cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) -> Self {
+        Self {
+            cols,
+            rows,
+            pixel_width,
+            pixel_height,
+        }
     }
 }
 
@@ -392,8 +408,8 @@ fn pty_size(size: WinSize) -> PtySize {
     PtySize {
         rows: size.rows.max(1),
         cols: size.cols.max(1),
-        pixel_width: 0,
-        pixel_height: 0,
+        pixel_width: size.pixel_width,
+        pixel_height: size.pixel_height,
     }
 }
 
@@ -490,5 +506,33 @@ mod tests {
         assert!(pty.exit.has_exited(), "child survived SIGKILL");
         assert!(took >= Duration::from_millis(300), "{took:?}");
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn pixel_dimensions_propagate_to_tiocgwinsz() {
+        let pty = PtySession::spawn(
+            &script_spec("sleep 5"),
+            WinSize::with_pixels(80, 24, 720, 432),
+        )
+        .unwrap();
+        let fd = pty.master.as_raw_fd().unwrap();
+        let read_ws = || {
+            let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) }, 0);
+            ws
+        };
+        let ws = read_ws();
+        assert_eq!(
+            (ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel),
+            (80, 24, 720, 432)
+        );
+
+        pty.resize(WinSize::with_pixels(120, 40, 1080, 720))
+            .unwrap();
+        let ws = read_ws();
+        assert_eq!(
+            (ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel),
+            (120, 40, 1080, 720)
+        );
     }
 }

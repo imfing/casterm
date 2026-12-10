@@ -34,10 +34,10 @@ async fn start(command: &[&str]) -> casterm::Server {
     casterm::run(config).await.unwrap()
 }
 
-async fn connect(server: &casterm::Server, cols: u16, rows: u16) -> Ws {
+async fn connect_query(server: &casterm::Server, query: &str) -> Ws {
     let port = server.addr.port();
     let host = format!("127.0.0.1:{port}");
-    let mut req = format!("ws://{host}/ws?cols={cols}&rows={rows}")
+    let mut req = format!("ws://{host}/ws?{query}")
         .into_client_request()
         .unwrap();
     req.headers_mut()
@@ -47,6 +47,10 @@ async fn connect(server: &casterm::Server, cols: u16, rows: u16) -> Ws {
         format!("casterm_{port}={}", server.token).parse().unwrap(),
     );
     connect_async(req).await.expect("ws connect").0
+}
+
+async fn connect(server: &casterm::Server, cols: u16, rows: u16) -> Ws {
+    connect_query(server, &format!("cols={cols}&rows={rows}")).await
 }
 
 async fn read_until(ws: &mut Ws, buf: &mut Vec<u8>, needle: &str) {
@@ -111,7 +115,9 @@ async fn input_echo_and_resize() {
     let mut out = Vec::new();
     read_until(&mut ws, &mut out, "ready").await;
 
-    ws.send(Message::Text("132 45".into())).await.unwrap();
+    ws.send(Message::Text("132 45 1056 720".into()))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     ws.send(Message::Binary(Bytes::from_static(b"ping\n")))
         .await
@@ -121,6 +127,23 @@ async fn input_echo_and_resize() {
     let text = String::from_utf8_lossy(&out);
     assert!(text.contains("got:ping"), "{text:?}");
     assert!(text.contains("45 132"), "{text:?}");
+
+    server.shutdown();
+    server.wait().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ws_cwd_and_pixel_params_start_shell_in_requested_dir() {
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    let server = start(&["sh", "-c", "pwd -P"]).await;
+    let mut ws = connect_query(
+        &server,
+        &format!("cols=80&rows=24&pxw=720&pxh=432&cwd={}", dir.display()),
+    )
+    .await;
+    let mut out = Vec::new();
+    read_until(&mut ws, &mut out, &dir.to_string_lossy()).await;
 
     server.shutdown();
     server.wait().await.unwrap();
