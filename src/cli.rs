@@ -65,18 +65,10 @@ pub struct Cli {
 }
 
 fn theme_help() -> String {
-    let names: Vec<_> = themes::builtin_names()
-        .map(|n| {
-            if n == "ghostty" {
-                "ghostty (default)"
-            } else {
-                n
-            }
-        })
-        .collect();
+    let names: Vec<_> = themes::builtin_names().collect();
     format!(
-        "Color theme, Ghostty theme file, or installed Ghostty theme name; \"auto\" follows \
-         the browser's light/dark setting, as does \"light:NAME,dark:NAME\". Built-ins: {}",
+        "Color theme, Ghostty theme file, or installed Ghostty theme name; defaults to \"auto\" \
+         (follows the browser's light/dark setting, as does \"light:NAME,dark:NAME\"). Built-ins: {}",
         names.join(", ")
     )
 }
@@ -172,6 +164,10 @@ mod tests {
 
     #[test]
     fn theme_and_font_size() {
+        let def = parse(&[]).into_config().unwrap();
+        assert_eq!(def.theme.dark.background, "#282c34");
+        assert_eq!(def.theme.light.unwrap().background, "#ffffff");
+
         let cfg = parse(&["--theme", "dracula", "--font-size", "16"])
             .into_config()
             .unwrap();

@@ -52,7 +52,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 | `-H, --host [ADDR]` | `127.0.0.1` | Listen address (bare `--host` means `0.0.0.0`) |
 | `-p, --port <PORT>` | `$PORT` or random free port | Listen port |
 | `--no-browser` | off | Do not open the browser automatically |
-| `--theme <NAME\|FILE>` | `ghostty` | Built-in theme, Ghostty theme file, `auto`, or `light:NAME,dark:NAME` |
+| `--theme <NAME\|FILE>` | `auto` | Built-in theme, Ghostty theme file, `auto`, or `light:NAME,dark:NAME` |
 | `--font-size <PX>` | `14` | Font size in CSS pixels (`4`–`200`) |
 | `[COMMAND]...` | login shell | Command to run instead of the login shell |
 | `-h, --help` | | Print help (`--help` lists all built-in themes) |
@@ -77,9 +77,9 @@ ssh -N -L 9000:127.0.0.1:3000 <host>        # then open http://127.0.0.1:9000/au
 
 ## Themes
 
-`--theme` accepts any of the 22 built-in themes (`ghostty`, `ghostty-light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-day`, `one-dark`, `one-light`, `github-dark`, `github-light`, `github-dark-high-contrast`, `github-light-high-contrast`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest-dark`), a Ghostty theme file path, an installed Ghostty theme name, `auto`, or `light:NAME,dark:NAME`.
+By default (`--theme auto`), casterm follows the browser's light/dark scheme (`ghostty-light` / `ghostty`). `--theme` also accepts any of the 22 built-in themes (`ghostty`, `ghostty-light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-day`, `one-dark`, `one-light`, `github-dark`, `github-light`, `github-dark-high-contrast`, `github-light-high-contrast`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest-dark`), a Ghostty theme file path, an installed Ghostty theme name, or `light:NAME,dark:NAME`.
 
-You can also override a tab's theme in the URL query string (e.g. `/?theme=dracula`), or open the browser settings panel via `/?settings` (or by clicking the size indicator in the bottom-right corner) to adjust theme, font size, and cursor style per browser.
+You can also override a tab's theme in the URL query string (e.g. `/?theme=dracula`, `/?theme=auto:catppuccin`, or `/?theme=light:github-light,dark:tokyo-night`), or open the browser settings panel via `/?settings` (or the bottom-right corner) to choose an adaptive system theme pair, fixed theme, font size, cursor style, and notifications per browser.
 
 ## Security
 

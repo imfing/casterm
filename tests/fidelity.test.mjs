@@ -11,6 +11,7 @@ import {
   parseOsc7Pwd,
   pwdTitle,
 } from '../web/src/fidelity.ts';
+import { resolveTheme, resolveThemeSpec } from '../web/src/themes.ts';
 
 test('dimHex blends foreground toward background without changing opacity', () => {
   assert.equal(dimHex('#ffffff', '#000000'), '#999999');
@@ -114,4 +115,31 @@ test('formatTabTitle and faviconHref reflect title, pwd, and unread bell/notific
   assert.ok(plain.startsWith('data:image/svg+xml,<svg'));
   assert.ok(!plain.includes('<circle'));
   assert.ok(badged.includes('<circle') && badged.includes('#61afef'));
+});
+
+test('resolveThemeSpec and resolveTheme support adaptive system light/dark pairs', () => {
+  const dark = ['#1e1e2e'];
+  const light = ['#eff1f5'];
+  const ghDark = ['#0d1117'];
+  const ghLight = ['#ffffff'];
+  const map = new Map([
+    ['ghostty', ['#282c34']],
+    ['ghostty-light', ['#ffffff']],
+    ['catppuccin-mocha', dark],
+    ['catppuccin-latte', light],
+    ['github-dark', ghDark],
+    ['github-light', ghLight],
+  ]);
+
+  assert.deepEqual(resolveThemeSpec('auto', map), { dark: ['#282c34'], light: ['#ffffff'] });
+  const cat = resolveThemeSpec('auto:catppuccin', map);
+  assert.deepEqual(cat, { dark, light });
+  assert.deepEqual(resolveThemeSpec('light:github-light,dark:catppuccin-mocha', map), { dark, light: ghLight });
+  assert.deepEqual(resolveThemeSpec('github-dark', map), { dark: ghDark });
+  assert.equal(resolveThemeSpec('unknown', map), undefined);
+
+  assert.equal(resolveTheme(undefined, undefined, cat, false), dark);
+  assert.equal(resolveTheme(undefined, undefined, cat, true), light);
+  assert.equal(resolveTheme({ theme: ghDark, themeLight: ghLight }, undefined, undefined, true), ghLight);
+  assert.equal(resolveTheme({ theme: ghDark, themeLight: ghLight }, { dark }, undefined, true), dark);
 });

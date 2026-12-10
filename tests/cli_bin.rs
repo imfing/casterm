@@ -48,7 +48,7 @@ fn help_and_version() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(long_text.contains("ghostty (default)"), "{long_text}");
+    assert!(long_text.contains("defaults to \"auto\""), "{long_text}");
     assert!(long_text.contains("tokyo-night"), "{long_text}");
 
     let ver = bin().arg("--version").output().unwrap();

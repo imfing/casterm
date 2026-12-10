@@ -1,6 +1,6 @@
 import { settingsEl, statusEl } from './dom';
 import type { CursorStyle } from './render';
-import { fetchThemes, type Theme } from './themes';
+import { ADAPTIVE_PAIRS, fetchThemes, resolveThemeSpec, type Theme } from './themes';
 
 const SETTINGS_KEY = 'casterm.settings';
 const CURSOR_STYLES: readonly CursorStyle[] = ['block', 'bar', 'underline', 'auto'];
@@ -8,6 +8,7 @@ const CURSOR_STYLES: readonly CursorStyle[] = ['block', 'bar', 'underline', 'aut
 export interface SavedSettings {
   theme?: string;
   themeColors?: Theme;
+  themeLightColors?: Theme;
   fontSize?: number;
   cursorStyle?: CursorStyle;
   notifications?: boolean;
@@ -19,19 +20,17 @@ export interface SettingsHooks {
   onClose(): void;
 }
 
+const isThemeArray = (v: unknown): v is Theme =>
+  Array.isArray(v) && v.length === 19 && v.every((c) => typeof c === 'string');
+
 export function loadSettings(): SavedSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null') as Record<string, unknown> | null;
     if (!raw || typeof raw !== 'object') return {};
     const out: SavedSettings = {};
     if (typeof raw.theme === 'string' && raw.theme) out.theme = raw.theme;
-    if (
-      Array.isArray(raw.themeColors)
-      && raw.themeColors.length === 19
-      && raw.themeColors.every((c) => typeof c === 'string')
-    ) {
-      out.themeColors = raw.themeColors as Theme;
-    }
+    if (isThemeArray(raw.themeColors)) out.themeColors = raw.themeColors;
+    if (isThemeArray(raw.themeLightColors)) out.themeLightColors = raw.themeLightColors;
     if (typeof raw.fontSize === 'number' && Number.isInteger(raw.fontSize) && raw.fontSize >= 6 && raw.fontSize <= 72) {
       out.fontSize = raw.fontSize;
     }
@@ -79,12 +78,26 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
     if (populated) return;
     populated = true;
     const map = await fetchThemes();
+    const autoGroup = document.createElement('optgroup');
+    autoGroup.label = 'auto (system)';
+    for (const pair of ADAPTIVE_PAIRS) {
+      if (!map.has(pair.dark) || !map.has(pair.light)) continue;
+      const opt = document.createElement('option');
+      opt.value = pair.id;
+      opt.textContent = `${pair.label} (auto)`;
+      autoGroup.append(opt);
+    }
+    if (autoGroup.childElementCount) themeSelect.append(autoGroup);
+
+    const fixedGroup = document.createElement('optgroup');
+    fixedGroup.label = 'fixed';
     for (const name of map.keys()) {
       const opt = document.createElement('option');
       opt.value = name;
       opt.textContent = name;
-      themeSelect.append(opt);
+      fixedGroup.append(opt);
     }
+    if (fixedGroup.childElementCount) themeSelect.append(fixedGroup);
     sync();
   };
 
@@ -135,13 +148,17 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
     }
     if (!themeName) {
       delete settings.themeColors;
+      delete settings.themeLightColors;
       saveSettings(settings);
       hooks.onChange(settings);
       return;
     }
     applying = applying.then(async () => {
       const map = await fetchThemes();
-      settings.themeColors = map.get(themeName);
+      const pair = resolveThemeSpec(themeName, map);
+      settings.themeColors = pair?.dark;
+      if (pair?.light) settings.themeLightColors = pair.light;
+      else delete settings.themeLightColors;
       saveSettings(settings);
       hooks.onChange(settings);
     });
@@ -161,6 +178,7 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
   resetBtn.addEventListener('click', () => {
     delete settings.theme;
     delete settings.themeColors;
+    delete settings.themeLightColors;
     delete settings.fontSize;
     delete settings.cursorStyle;
     delete settings.notifications;

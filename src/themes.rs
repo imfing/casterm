@@ -214,7 +214,7 @@ impl Default for ThemeChoice {
     fn default() -> Self {
         Self {
             dark: default_theme(),
-            light: None,
+            light: builtin("ghostty-light"),
         }
     }
 }

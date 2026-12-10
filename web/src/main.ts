@@ -11,7 +11,7 @@ import {
   applyTheme, cellPx, encodeColorSchemeReport, encodeMode2048Resize, initTerminal, measure,
   resizeTerminal, viewportPx, vt, vtWrite,
 } from './terminal';
-import { fetchThemes, resolveTheme, type Theme } from './themes';
+import { fetchThemes, resolveTheme, resolveThemeSpec, type Theme, type ThemePair } from './themes';
 import { loadWasm } from './wasm';
 
 const cfg = window.__CASTERM__;
@@ -20,11 +20,14 @@ const queryThemeName = query.get('theme');
 const queryCwd = query.get('cwd');
 const lightMedia = window.matchMedia?.('(prefers-color-scheme: light)');
 const settings = loadSettings();
-let queryTheme: Theme | undefined;
+let queryTheme: ThemePair | undefined;
+let activeTheme: Theme;
 let lastPxw = 0;
 let lastPxh = 0;
 
-const currentTheme = () => resolveTheme(cfg, queryTheme, settings.themeColors, !!lightMedia?.matches);
+const savedThemePair = (): ThemePair | undefined =>
+  settings.themeColors ? { dark: settings.themeColors, light: settings.themeLightColors } : undefined;
+const currentTheme = () => resolveTheme(cfg, queryTheme, savedThemePair(), !!lightMedia?.matches);
 const currentFontSize = () => settings.fontSize ?? cfg?.fontSize ?? 14;
 
 function applyPageChrome(theme: Theme, fontSize: number) {
@@ -44,8 +47,8 @@ function applyPageChrome(theme: Theme, fontSize: number) {
   setThemeFavicon(bg, fg, accent);
 }
 
-const initialTheme = currentTheme();
-applyPageChrome(initialTheme, currentFontSize());
+activeTheme = currentTheme();
+applyPageChrome(activeTheme, currentFontSize());
 setCursorStyle(settings.cursorStyle ?? 'block');
 
 const write = (data: Uint8Array) => { vtWrite(data); schedule(); };
@@ -163,11 +166,11 @@ function refit(forceRender = false) {
 const settingsOpen = installSettings(settings, {
   defaultFontSize: cfg?.fontSize ?? 14,
   onChange() {
-    const theme = currentTheme();
-    applyPageChrome(theme, currentFontSize());
+    activeTheme = currentTheme();
+    applyPageChrome(activeTheme, currentFontSize());
     setCursorStyle(settings.cursorStyle ?? 'block');
     if (vt.term) {
-      if (applyTheme(theme)) send(encodeColorSchemeReport());
+      if (applyTheme(activeTheme)) send(encodeColorSchemeReport());
       refit(true);
     }
   },
@@ -180,11 +183,14 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 lightMedia?.addEventListener('change', () => {
-  if (!vt.term || queryTheme || settings.themeColors || !cfg?.themeLight) return;
-  const theme = currentTheme();
-  applyPageChrome(theme, currentFontSize());
-  if (applyTheme(theme)) send(encodeColorSchemeReport());
-  render(true);
+  const next = currentTheme();
+  if (next === activeTheme) return;
+  activeTheme = next;
+  applyPageChrome(activeTheme, currentFontSize());
+  if (vt.term) {
+    if (applyTheme(activeTheme)) send(encodeColorSchemeReport());
+    render(true);
+  }
 });
 
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -228,10 +234,13 @@ function fail(err: Error) {
       queryThemeName ? fetchThemes() : Promise.resolve(null),
     ]);
     if (queryThemeName && themes) {
-      queryTheme = themes.get(queryThemeName.trim().toLowerCase().replace(/[ _]/g, '-'));
-      if (queryTheme) applyPageChrome(queryTheme, currentFontSize());
+      queryTheme = resolveThemeSpec(queryThemeName, themes);
+      if (queryTheme) {
+        activeTheme = currentTheme();
+        applyPageChrome(activeTheme, currentFontSize());
+      }
     }
-    initTerminal(currentTheme(), {
+    initTerminal(activeTheme, {
       writePty: send,
       titleChanged: markTitleDirty,
       pwdChanged: markPwdDirty,
