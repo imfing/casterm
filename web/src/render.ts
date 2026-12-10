@@ -1,6 +1,6 @@
 import { sprite } from './blocks';
-import { cursorEl, inputEl, statusEl, termEl } from './dom';
-import { dimHex, pwdTitle } from './fidelity';
+import { cursorEl, faviconEl, inputEl, statusEl, termEl } from './dom';
+import { dimHex, faviconHref, formatTabTitle } from './fidelity';
 import { at, hover, readPwd, readTitle, termGet, vt } from './terminal';
 import { E, F, ex, type, view } from './wasm';
 
@@ -10,8 +10,10 @@ let rowEls: HTMLDivElement[] = [];
 let scheduled = false;
 let titleDirty = false;
 let pwdDirty = false;
+let unreadBadge = false;
 let currentTitle = '';
 let currentPwd = '';
+let faviconColors: [string, string, string] = ['#282c34', '#ffffff', '#61afef'];
 let cursorStyle: CursorStyle = 'block';
 let prevHoverSpans: ReadonlyMap<number, readonly [number, number]> | null = null;
 let shapeNames: Record<number, string> | undefined;
@@ -48,6 +50,23 @@ export function markPwdDirty() {
   schedule();
 }
 
+function syncChromeTitle() {
+  document.title = formatTabTitle(currentTitle, currentPwd, DEFAULT_TITLE, unreadBadge);
+  statusEl.title = currentPwd ? `${currentPwd} — Settings` : 'Settings';
+  faviconEl.href = faviconHref(faviconColors[0], faviconColors[1], faviconColors[2], unreadBadge);
+}
+
+export function setThemeFavicon(bg: string, fg: string, accent: string) {
+  faviconColors = [bg, fg, accent];
+  syncChromeTitle();
+}
+
+export function setUnreadBadge(unread: boolean) {
+  if (unreadBadge === unread) return;
+  unreadBadge = unread;
+  syncChromeTitle();
+}
+
 function cellColor(kind: number) {
   const out = vt.scratch + at.out;
   const rc = ex.ghostty_render_state_row_cells_get!(view().getUint32(vt.cellsSlot, true), kind, out);
@@ -59,11 +78,16 @@ export function render(forceAll = false) {
   ex.ghostty_render_state_update!(vt.rs, vt.term);
   const S = vt.scratch + at.out, ST = vt.scratch + at.style, G = vt.scratch + at.graph;
   const CELLS = type('GhosttyRenderStateRowCellsData').values;
+  const ROW_DATA = type('GhosttyRenderStateRowData').values;
   const BITS = type('GhosttyStyleFlags').bits;
   const COLOR_TAG = type('GhosttyStyleColorTag').values;
   const ulColorOff = F('GhosttyStyle', 'underline_color');
   const styleFlagsOff = F('GhosttyStyle', 'flags');
   const paletteOff = F('GhosttyRenderStateColors', 'palette');
+  const rowSelPtr = vt.scratch + at.rowsel;
+  const rowSelSize = type('GhosttyRenderStateRowSelection').size;
+  const selStartOff = F('GhosttyRenderStateRowSelection', 'start_x');
+  const selEndOff = F('GhosttyRenderStateRowSelection', 'end_x');
   const flag = (flags: number, f: string) => (flags >> BITS[f]!.lsb) & ((1 << BITS[f]!.width) - 1);
   // CSS has no single/double distinction beyond `double`; SINGLE maps to the default solid line.
   underlineStyles ??= invert(type('GhosttySgrUnderline').values, (k) =>
@@ -89,9 +113,13 @@ export function render(forceAll = false) {
     const curHover = hover.match?.spans.get(rowIdx);
     const prevHover = prevHoverSpans?.get(rowIdx);
     const hoverChanged = curHover?.[0] !== prevHover?.[0] || curHover?.[1] !== prevHover?.[1];
-    ex.ghostty_render_state_row_get!(iter, E('GhosttyRenderStateRowData', 'DIRTY'), S);
+    ex.ghostty_render_state_row_get!(iter, ROW_DATA.DIRTY!, S);
     if (!forceAll && !hoverChanged && !view().getUint8(S)) continue;
-    ex.ghostty_render_state_row_get!(iter, E('GhosttyRenderStateRowData', 'CELLS'), vt.cellsSlot);
+    view().setUint32(rowSelPtr, rowSelSize, true);
+    const hasSel = ex.ghostty_render_state_row_get!(iter, ROW_DATA.SELECTION!, rowSelPtr) === 0;
+    const selStart = hasSel ? view().getUint16(rowSelPtr + selStartOff, true) : -1;
+    const selEnd = hasSel ? view().getUint16(rowSelPtr + selEndOff, true) : -1;
+    ex.ghostty_render_state_row_get!(iter, ROW_DATA.CELLS!, vt.cellsSlot);
     const cells = view().getUint32(vt.cellsSlot, true);
 
     let html = '', runKey: string | null = null, runText = '', skipTail = false;
@@ -124,6 +152,10 @@ export function render(forceAll = false) {
       const invisible = !!b('invisible');
       if (invisible) fg = bg;
       else if (b('faint')) fg = dimHex(fg, bg);
+      if (hasSel && x >= selStart && x <= selEnd) {
+        if (fg === bg) { fg = defBg; bg = defFg; }
+        else [fg, bg] = [bg, fg];
+      }
       const ul = b('underline');
       const hoverUl = curHover !== undefined && x >= curHover[0] && x < curHover[1];
       let ulColor = '';
@@ -183,8 +215,7 @@ export function render(forceAll = false) {
   if (titleDirty || pwdDirty) {
     if (titleDirty) { currentTitle = readTitle(); titleDirty = false; }
     if (pwdDirty) { currentPwd = readPwd(); pwdDirty = false; }
-    document.title = currentTitle || pwdTitle(currentPwd) || DEFAULT_TITLE;
-    statusEl.title = currentPwd ? `${currentPwd} — Settings` : 'Settings';
+    syncChromeTitle();
   }
 
   shapeNames ??= invert(type('GhosttyMouseShape').values, (k) => k.toLowerCase().replace(/_/g, '-'));

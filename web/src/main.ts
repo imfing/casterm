@@ -1,7 +1,11 @@
-import { inputEl, statusEl, utf8 } from './dom';
+import { inputEl, progressEl, statusEl, termEl, toastEl, utf8 } from './dom';
+import { normalizeProgress, type ProgressState } from './fidelity';
 import { focusInput, installInput } from './input';
 import { attached, openShell, resize, send } from './net';
-import { buildRows, markPwdDirty, markTitleDirty, render, schedule, setCursorStyle } from './render';
+import {
+  buildRows, markPwdDirty, markTitleDirty, render, schedule, setCursorStyle, setThemeFavicon,
+  setUnreadBadge,
+} from './render';
 import { installSettings, loadSettings } from './settings';
 import {
   applyTheme, cellPx, encodeColorSchemeReport, encodeMode2048Resize, initTerminal, measure,
@@ -25,10 +29,19 @@ const currentFontSize = () => settings.fontSize ?? cfg?.fontSize ?? 14;
 
 function applyPageChrome(theme: Theme, fontSize: number) {
   const root = document.documentElement.style;
-  root.setProperty('--bg', theme[0]!);
-  root.setProperty('--fg', theme[1]!);
+  const bg = theme[0]!;
+  const fg = theme[1]!;
+  const red = theme[4] ?? '#e06c75';
+  const yellow = theme[6] ?? '#e5c07b';
+  const accent = theme[7] ?? fg;
+  root.setProperty('--bg', bg);
+  root.setProperty('--fg', fg);
+  root.setProperty('--red', red);
+  root.setProperty('--yellow', yellow);
+  root.setProperty('--accent', accent);
   root.setProperty('--font-size', `${fontSize}px`);
-  root.background = theme[0]!;
+  root.background = bg;
+  setThemeFavicon(bg, fg, accent);
 }
 
 const initialTheme = currentTheme();
@@ -37,7 +50,86 @@ setCursorStyle(settings.cursorStyle ?? 'block');
 
 const write = (data: Uint8Array) => { vtWrite(data); schedule(); };
 
-installInput();
+/** navigator.clipboard needs a secure context, which a plain-http remote endpoint isn't. */
+function copyText(text: string) {
+  const legacy = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    inputEl.focus({ preventScroll: true });
+  };
+  if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(text).catch(legacy);
+  else legacy();
+}
+
+let lastBell = 0;
+function onBell() {
+  if (document.hidden || !document.hasFocus()) {
+    setUnreadBadge(true);
+    return;
+  }
+  const now = performance.now();
+  if (now - lastBell < 250) return;
+  lastBell = now;
+  termEl.classList.remove('bell');
+  void termEl.offsetWidth;
+  termEl.classList.add('bell');
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function showToast(title: string, body: string) {
+  toastEl.replaceChildren();
+  if (title) {
+    const h = document.createElement('strong');
+    h.textContent = title;
+    toastEl.append(h);
+  }
+  if (body) toastEl.append(document.createTextNode(body));
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 4000);
+}
+toastEl.addEventListener('click', () => {
+  clearTimeout(toastTimer);
+  toastEl.hidden = true;
+  focusInput();
+});
+
+function onNotification(title: string, body: string) {
+  if (!title && !body) return;
+  const unfocused = document.hidden || !document.hasFocus();
+  if (unfocused) setUnreadBadge(true);
+  const canBrowserAlert = unfocused && settings.notifications
+    && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  if (canBrowserAlert) {
+    const n = new Notification(title || 'casterm', body ? { body } : undefined);
+    n.onclick = () => { window.focus(); n.close(); };
+  } else {
+    showToast(title, body);
+  }
+}
+
+function onProgress(state: ProgressState, progress: number) {
+  const view = normalizeProgress(state, progress);
+  progressEl.hidden = !view.visible;
+  if (!view.visible) {
+    delete progressEl.dataset.state;
+    return;
+  }
+  progressEl.dataset.state = view.mode;
+  progressEl.style.setProperty('--pct', `${view.pct}%`);
+}
+
+window.addEventListener('focus', () => setUnreadBadge(false));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && document.hasFocus()) setUnreadBadge(false);
+});
+
+installInput({ copyText });
 
 function refit(forceRender = false) {
   if (!vt.term) return;
@@ -74,22 +166,6 @@ const settingsOpen = installSettings(settings, {
   onClose: focusInput,
 });
 
-/** navigator.clipboard needs a secure context, which a plain-http remote endpoint isn't. */
-function copyText(text: string) {
-  const legacy = () => {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    inputEl.focus({ preventScroll: true });
-  };
-  if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(text).catch(legacy);
-  else legacy();
-}
-
 // Reloading or closing kills the shell, so ask first while one is attached.
 window.addEventListener('beforeunload', (e) => {
   if (attached()) { e.preventDefault(); e.returnValue = ''; }
@@ -113,6 +189,7 @@ async function connect() {
   statusEl.textContent = `${vt.cols}×${vt.rows}`;
   [lastPxw, lastPxh] = viewportPx();
   await openShell(vt.cols, vt.rows, lastPxw, lastPxh, queryCwd, write);
+  onProgress('remove', 0);
   write(utf8.encode('\r\n\x1b[2m[process exited, reload for a new shell]\x1b[0m'));
   statusEl.textContent = 'exited';
 }
@@ -150,6 +227,9 @@ function fail(err: Error) {
       writePty: send,
       titleChanged: markTitleDirty,
       pwdChanged: markPwdDirty,
+      bell: onBell,
+      desktopNotification: onNotification,
+      progressReport: onProgress,
       clipboardWrite: copyText,
       version: cfg?.version,
     });

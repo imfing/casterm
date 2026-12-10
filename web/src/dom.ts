@@ -1,5 +1,8 @@
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+export const faviconEl = $<HTMLLinkElement>('favicon');
+export const progressEl = $<HTMLDivElement>('progress');
+export const toastEl = $<HTMLDivElement>('toast');
 export const termEl = $<HTMLDivElement>('term');
 export const measureEl = $<HTMLSpanElement>('measure');
 export const cursorEl = $<HTMLDivElement>('cursor');

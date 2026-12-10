@@ -1,29 +1,42 @@
 import { measureEl, termEl, utf8, utf8dec } from './dom';
-import { findUrlInLine, isLightColor, parseOsc7Pwd, type LineCell, type LinkMatch } from './fidelity';
+import {
+  findUrlInLine, isLightColor, parseOsc7Pwd, type LineCell, type LinkMatch, type ProgressState,
+} from './fidelity';
 import type { Theme } from './themes';
 import { E, F, bytes, callPtr, ex, newOpaque, type, view, wasmCallback, type WasmFn } from './wasm';
 
-/** Byte offsets into the shared 4096-byte scratch buffer (8-byte aligned where needed). */
+/** Byte offsets into the shared 6144-byte scratch buffer (8-byte aligned where needed). */
 export const at = {
   out: 0, style: 128, colors: 256, mode: 1100, scroll: 1200, utf8: 1300, len: 1400, enc: 1408,
   mpos: 1700, msize: 1720, opt: 1800, str: 1808, cpbuf: 1816, reply: 1832, point: 1848, gref: 1872,
   glen: 1880, row: 1888, srep: 1896, ver: 1920, graph: 2048,
+  sel: 4096, spos: 4128, sgeom: 4144, sbehav: 4160, svp: 4176, su64: 4184, srpt: 4192,
+  sdist: 4200, sbool: 4208, rowsel: 4216, fout: 4224, flen: 4232,
 };
 
 /** Link under the pointer while the open-link modifier is held; render() underlines it and shows a pointer cursor. */
 export const hover: { match: LinkMatch | null } = { match: null };
 
 /** Wasm handles plus the current grid and CSS cell size. */
-export const vt = { term: 0, rs: 0, iterSlot: 0, cellsSlot: 0, kenc: 0, kev: 0, menc: 0, mev: 0, scratch: 0, cols: 0, rows: 0, cw: 0, ch: 0 };
+export const vt = {
+  term: 0, rs: 0, iterSlot: 0, cellsSlot: 0, kenc: 0, kev: 0, menc: 0, mev: 0, gest: 0,
+  scratch: 0, cols: 0, rows: 0, cw: 0, ch: 0,
+};
 
 let lightScheme = false;
 let versionLen = 0;
+
+export type SelectionEventKind = 'PRESS' | 'DRAG' | 'RELEASE' | 'AUTOSCROLL_TICK';
+export type AutoscrollDir = 'NONE' | 'UP' | 'DOWN';
 
 export interface TerminalHooks {
   /** Replies to queries (DSR, DECRQM, DA, ...) that must go back to the shell. */
   writePty(data: Uint8Array): void;
   titleChanged(): void;
   pwdChanged(): void;
+  bell(): void;
+  desktopNotification(title: string, body: string): void;
+  progressReport(state: ProgressState, progress: number): void;
   /** OSC 52 and friends; the program expects the text on the system clipboard. */
   clipboardWrite(text: string): void;
   version?: string;
@@ -69,13 +82,14 @@ export function initTerminal(theme: Theme, hooks: TerminalHooks) {
   vt.kev = newOpaque((s) => ex.ghostty_key_event_new!(0, s));
   vt.menc = newOpaque((s) => ex.ghostty_mouse_encoder_new!(0, s));
   vt.mev = newOpaque((s) => ex.ghostty_mouse_event_new!(0, s));
+  vt.gest = newOpaque((s) => ex.ghostty_selection_gesture_new!(0, s));
   // get(ROW_ITERATOR / CELLS) fills an existing handle, so keep the handles in slots.
   vt.iterSlot = ex.ghostty_wasm_alloc_opaque!();
   vt.cellsSlot = ex.ghostty_wasm_alloc_opaque!();
   // Create before calling view(): allocation may grow memory and detach the old buffer.
   const iter = newOpaque((s) => ex.ghostty_render_state_row_iterator_new!(0, s));
   const cells = newOpaque((s) => ex.ghostty_render_state_row_cells_new!(0, s));
-  vt.scratch = (ex.ghostty_wasm_alloc!(4096 + 8) + 7) & ~7;
+  vt.scratch = (ex.ghostty_wasm_alloc!(6144 + 8) + 7) & ~7;
   view().setUint32(vt.iterSlot, iter, true);
   view().setUint32(vt.cellsSlot, cells, true);
   const verBytes = utf8.encode(hooks.version ? `casterm ${hooks.version}` : 'casterm').slice(0, 128);
@@ -100,6 +114,26 @@ function installCallbacks(hooks: TerminalHooks) {
   // The new title/pwd is only readable after this returns, so callers should read it later.
   ex.ghostty_terminal_set!(vt.term, opt('TITLE_CHANGED'), wasmCallback(() => hooks.titleChanged(), 2, false));
   ex.ghostty_terminal_set!(vt.term, opt('PWD_CHANGED'), wasmCallback(() => hooks.pwdChanged(), 2, false));
+  ex.ghostty_terminal_set!(vt.term, opt('BELL'), wasmCallback(() => hooks.bell(), 2, false));
+  ex.ghostty_terminal_set!(vt.term, opt('DESKTOP_NOTIFICATION'), wasmCallback((_t, _u, p) => {
+    const D = 'GhosttyTerminalDesktopNotification', S = 'GhosttyString';
+    const str = (off: number) => {
+      const len = view().getUint32(p! + off + F(S, 'len'), true);
+      return len ? utf8dec.decode(bytes(view().getUint32(p! + off + F(S, 'ptr'), true), len)) : '';
+    };
+    hooks.desktopNotification(str(F(D, 'title')), str(F(D, 'body')));
+  }, 3, false));
+  const progNames: Record<number, ProgressState> = Object.fromEntries(
+    Object.entries(type('GhosttyTerminalProgressState').values)
+      .filter(([k]) => k !== 'MAX_VALUE')
+      .map(([k, v]) => [v, k.toLowerCase() as ProgressState]),
+  );
+  ex.ghostty_terminal_set!(vt.term, opt('PROGRESS_REPORT'), wasmCallback((_t, _u, p) => {
+    const P = 'GhosttyTerminalProgressReport';
+    const state = progNames[view().getInt32(p! + F(P, 'state'), true)] ?? 'remove';
+    const progress = view().getInt8(p! + F(P, 'progress'));
+    hooks.progressReport(state, progress);
+  }, 3, false));
   ex.ghostty_terminal_set!(vt.term, opt('SIZE'), wasmCallback((_t, _u, out) => {
     writeSizeReport(out!);
     return 1;
@@ -334,4 +368,121 @@ export function resizeTerminal(cols: number, rows: number) {
   vt.cols = cols; vt.rows = rows;
   const [cw, ch] = cellPx();
   ex.ghostty_terminal_resize!(vt.term, cols, rows, cw, ch);
+}
+
+/** Feeds a pointer press/drag/release/autoscroll event into libghostty's selection gesture engine. */
+export function selectionEvent(
+  kind: SelectionEventKind,
+  col: number,
+  row: number,
+  relX: number,
+  relY: number,
+  timeMs: number,
+  rectangle: boolean,
+): { active: boolean; autoscroll: AutoscrollDir } {
+  if (!vt.term || !gridRef(col, row)) return { active: false, autoscroll: 'NONE' };
+  const ev = newOpaque((s) => ex.ghostty_selection_gesture_event_new!(0, s, E('GhosttySelectionGestureEventType', kind)));
+  try {
+    const opt = (name: string) => E('GhosttySelectionGestureEventOption', name);
+    const s = vt.scratch;
+    ex.ghostty_selection_gesture_event_set!(ev, opt('REF'), s + at.gref);
+    view().setFloat64(s + at.spos, relX, true);
+    view().setFloat64(s + at.spos + 8, relY, true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('POSITION'), s + at.spos);
+    view().setBigUint64(s + at.su64, BigInt(Math.max(0, Math.round(timeMs * 1e6))), true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('TIME_NS'), s + at.su64);
+    view().setBigUint64(s + at.srpt, 500_000_000n, true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('REPEAT_INTERVAL_NS'), s + at.srpt);
+    view().setFloat64(s + at.sdist, 5, true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('REPEAT_DISTANCE'), s + at.sdist);
+    view().setInt32(s + at.sbehav, E('GhosttySelectionGestureBehavior', 'CELL'), true);
+    view().setInt32(s + at.sbehav + 4, E('GhosttySelectionGestureBehavior', 'WORD'), true);
+    view().setInt32(s + at.sbehav + 8, E('GhosttySelectionGestureBehavior', 'LINE'), true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('BEHAVIORS'), s + at.sbehav);
+    view().setUint8(s + at.sbool, rectangle ? 1 : 0);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('RECTANGLE'), s + at.sbool);
+    const G = 'GhosttySelectionGestureGeometry';
+    view().setUint32(s + at.sgeom + F(G, 'columns'), vt.cols, true);
+    view().setUint32(s + at.sgeom + F(G, 'cell_width'), Math.max(1, Math.round(vt.cw)), true);
+    view().setUint32(s + at.sgeom + F(G, 'padding_left'), 0, true);
+    view().setUint32(s + at.sgeom + F(G, 'screen_height'), Math.max(1, Math.round(vt.rows * vt.ch)), true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('GEOMETRY'), s + at.sgeom);
+    const PC = 'GhosttyPointCoordinate';
+    view().setUint16(s + at.svp + F(PC, 'x'), col, true);
+    view().setUint32(s + at.svp + F(PC, 'y'), row, true);
+    ex.ghostty_selection_gesture_event_set!(ev, opt('VIEWPORT'), s + at.svp);
+
+    const rc = ex.ghostty_selection_gesture_event!(vt.gest, vt.term, ev, s + at.sel);
+    if (rc === 0) ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'SELECTION'), s + at.sel);
+    else if (kind === 'PRESS') ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'SELECTION'), 0);
+
+    view().setInt32(s + at.out, 0, true);
+    ex.ghostty_selection_gesture_get!(vt.gest, vt.term, E('GhosttySelectionGestureData', 'AUTOSCROLL'), s + at.out);
+    const dirVal = view().getInt32(s + at.out, true);
+    const autoscroll: AutoscrollDir = dirVal === E('GhosttySelectionGestureAutoscroll', 'UP')
+      ? 'UP'
+      : dirVal === E('GhosttySelectionGestureAutoscroll', 'DOWN')
+        ? 'DOWN'
+        : 'NONE';
+    return { active: rc === 0, autoscroll };
+  } finally {
+    ex.ghostty_selection_gesture_event_free!(ev);
+  }
+}
+
+/** Extends the active selection's end to `(col, row)` (Shift+click). Returns false if no selection exists. */
+export function extendSelection(col: number, row: number) {
+  if (!vt.term) return false;
+  const sel = vt.scratch + at.sel;
+  if (ex.ghostty_terminal_get!(vt.term, E('GhosttyTerminalData', 'SELECTION'), sel) !== 0) return false;
+  if (!gridRef(col, row)) return false;
+  bytes(sel + F('GhosttySelection', 'end'), 8).set(bytes(vt.scratch + at.gref, 8));
+  ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'SELECTION'), sel);
+  return true;
+}
+
+export function selectAll() {
+  if (!vt.term) return false;
+  const sel = vt.scratch + at.sel;
+  if (ex.ghostty_terminal_select_all!(vt.term, sel) !== 0) return false;
+  ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'SELECTION'), sel);
+  return true;
+}
+
+export function hasSelection() {
+  return !!vt.term && ex.ghostty_terminal_get!(vt.term, E('GhosttyTerminalData', 'SELECTION'), vt.scratch + at.sel) === 0;
+}
+
+export function clearSelection() {
+  if (!hasSelection()) return false;
+  ex.ghostty_terminal_set!(vt.term, E('GhosttyTerminalOption', 'SELECTION'), 0);
+  ex.ghostty_selection_gesture_reset!(vt.gest, vt.term);
+  return true;
+}
+
+/** Extracts trimmed, unwrapped plain text for the active VT selection (including off-screen scrollback). */
+export function readSelection() {
+  if (!hasSelection()) return '';
+  const fmt = newOpaque((s) => ex.ghostty_formatter_terminal_new!(0, s, vt.term));
+  try {
+    const opt = (name: string) => E('GhosttyFormatterOption', name);
+    const p = vt.scratch + at.opt;
+    view().setInt32(p, E('GhosttyFormatterFormat', 'PLAIN'), true);
+    ex.ghostty_formatter_set!(fmt, opt('EMIT'), p);
+    view().setUint8(p, 1);
+    ex.ghostty_formatter_set!(fmt, opt('TRIM'), p);
+    ex.ghostty_formatter_set!(fmt, opt('UNWRAP'), p);
+    ex.ghostty_formatter_set!(fmt, opt('SELECTION'), vt.scratch + at.sel);
+    const outPtr = vt.scratch + at.fout, outLen = vt.scratch + at.flen;
+    if (ex.ghostty_formatter_format_alloc!(fmt, 0, outPtr, outLen) !== 0) return '';
+    const ptr = view().getUint32(outPtr, true);
+    const len = view().getUint32(outLen, true);
+    try {
+      return len ? utf8dec.decode(bytes(ptr, len)) : '';
+    } finally {
+      if (ptr) ex.ghostty_free!(0, ptr, len);
+    }
+  } finally {
+    ex.ghostty_formatter_free!(fmt);
+  }
 }

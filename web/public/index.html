@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<link rel="icon" href="data:,">
+<link id="favicon" rel="icon" href="data:,">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>casterm</title>
@@ -14,6 +14,9 @@
   :root {
     --bg: #282c34;
     --fg: #ffffff;
+    --accent: #61afef;
+    --red: #e06c75;
+    --yellow: #e5c07b;
     --font-size: 14px;
     --font-family: "Ioskeley Mono", "Ioskeley Mono Symbols",
       ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
@@ -27,7 +30,34 @@
     font: var(--font-size)/1.25 var(--font-family);
     font-variant-ligatures: none;
     white-space: pre; cursor: text;
+    user-select: none; -webkit-user-select: none;
   }
+  #term.bell { animation: bell .22s ease-out; }
+  @keyframes bell {
+    0% { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 55%, transparent); }
+    100% { box-shadow: inset 0 0 0 2px transparent; }
+  }
+  #progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; pointer-events: none; z-index: 10; overflow: hidden; }
+  #progress[hidden] { display: none; }
+  #progress > div { height: 100%; width: var(--pct, 0%); background: var(--accent); transition: width .12s linear; }
+  #progress[data-state="error"] > div { background: var(--red); }
+  #progress[data-state="pause"] > div { background: var(--yellow); }
+  #progress[data-state="indeterminate"] > div {
+    width: 30%; transition: none;
+    animation: progress-slide 1.2s ease-in-out infinite;
+  }
+  @keyframes progress-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(433%); }
+  }
+  #toast {
+    position: fixed; top: 10px; right: 10px; z-index: 12; max-width: min(44ch, calc(100vw - 20px));
+    padding: .45em 1.2ch; border: 1px solid color-mix(in srgb, var(--fg) 55%, transparent);
+    font: 13px/1.4 var(--font-family); color: var(--fg); background: var(--bg);
+    cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  #toast[hidden] { display: none; }
+  #toast strong { display: block; font-weight: 700; }
   #term > div { height: var(--ch); overflow: hidden; }
   /* Inline backgrounds only cover the glyph box; fill the whole cell height so highlighted rows meet. */
   #term > div > span { display: inline-block; height: 100%; vertical-align: top; }
@@ -71,6 +101,8 @@
 </style>
 </head>
 <body>
+<div id="progress" hidden><div></div></div>
+<div id="toast" role="status" hidden></div>
 <div id="term"><span id="measure">WWWWWWWWWW</span><div id="cursor"></div><textarea id="input" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea></div>
 <div id="status" title="Settings">loading…</div>
 <form id="settings" aria-label="Settings" hidden>
@@ -82,6 +114,10 @@
     <option value="bar">bar</option>
     <option value="underline">underline</option>
     <option value="auto">auto (app)</option>
+  </select></label>
+  <label>notifications <select name="notifications">
+    <option value="">off</option>
+    <option value="on">browser alerts</option>
   </select></label>
   <p class="note">Saved in this browser only.</p>
   <div class="actions">

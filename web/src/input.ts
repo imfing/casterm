@@ -2,8 +2,15 @@ import { inputEl, isMac, settingsEl, termEl, utf8 } from './dom';
 import { isSafeLinkUrl, type LinkMatch } from './fidelity';
 import { send } from './net';
 import { render, schedule } from './render';
-import { at, decMode, encodeFocus, hover, linkAt, scroll, setOpt, termGet, vt } from './terminal';
+import {
+  at, clearSelection, decMode, encodeFocus, extendSelection, hasSelection, hover, linkAt,
+  readSelection, scroll, selectAll, selectionEvent, setOpt, termGet, vt, type AutoscrollDir,
+} from './terminal';
 import { E, F, bytes, ex, type, view, type WasmFn } from './wasm';
+
+export interface InputHooks {
+  copyText(text: string): void;
+}
 
 type KeyAction = 'PRESS' | 'REPEAT' | 'RELEASE';
 type MouseAction = 'PRESS' | 'RELEASE' | 'MOTION';
@@ -104,31 +111,65 @@ const reportingMouse = (e: MouseEvent) => !!vt.term && !e.shiftKey && !!termGet(
 
 export const focusInput = () => inputEl.focus({ preventScroll: true });
 
-export function installInput() {
+export function installInput(hooks: InputHooks) {
+  const settingsFocused = () => !settingsEl.hidden && settingsEl.contains(document.activeElement);
+  const pasteText = (raw: string) => {
+    if (!vt.term || !raw) return;
+    const text = raw.replace(/\r?\n/g, '\r');
+    clearSelection();
+    scroll('BOTTOM');
+    schedule();
+    send(decMode(2004) ? `\x1b[200~${text}\x1b[201~` : text);
+  };
+
   inputEl.addEventListener('keydown', (e) => {
     if (!vt.term) return;
     if (e.isComposing || e.keyCode === 229) return; // IME owns this key
-    if (isMac && e.metaKey) return; // Cmd shortcuts (copy, paste, reload) stay with the browser
+    const macCmd = isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+    const ctrlShift = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey;
+    if (e.code === 'KeyC' && (macCmd || ctrlShift)) {
+      if (hasSelection()) {
+        e.preventDefault();
+        hooks.copyText(readSelection());
+        return;
+      }
+      if (ctrlShift) { e.preventDefault(); return; }
+    }
+    if (ctrlShift && e.code === 'KeyV') {
+      e.preventDefault();
+      navigator.clipboard?.readText?.().then(pasteText).catch(() => {});
+      return;
+    }
+    if (e.code === 'KeyA' && (isMac ? macCmd : ctrlShift)) {
+      e.preventDefault();
+      if (selectAll()) schedule();
+      return;
+    }
+    if (isMac && e.metaKey) return; // Cmd shortcuts (paste, reload, etc.) stay with the browser
     const out = encodeKey(e, e.repeat ? 'REPEAT' : 'PRESS');
-    if (out) { e.preventDefault(); scroll('BOTTOM'); schedule(); send(out); }
+    if (out) { e.preventDefault(); clearSelection(); scroll('BOTTOM'); schedule(); send(out); }
   });
   inputEl.addEventListener('keyup', (e) => {
     if (!vt.term) return;
     if (e.isComposing || (isMac && e.metaKey)) return;
     send(encodeKey(e, 'RELEASE')); // only produces bytes under kitty "report events"
   });
-  inputEl.addEventListener('compositionend', (e) => { send(e.data); inputEl.value = ''; });
+  inputEl.addEventListener('compositionend', (e) => { clearSelection(); send(e.data); inputEl.value = ''; });
   inputEl.addEventListener('input', (e) => {
     const ie = e as InputEvent;
     if (ie.isComposing) return;
-    if (ie.inputType === 'insertText') send(ie.data); // emoji picker, dictation, etc.
+    if (ie.inputType === 'insertText') { clearSelection(); send(ie.data); } // emoji picker, dictation, etc.
     inputEl.value = '';
   });
-  document.addEventListener('paste', (e) => {
-    if (!vt.term || (!settingsEl.hidden && settingsEl.contains(document.activeElement))) return;
-    const text = (e.clipboardData?.getData('text') ?? '').replace(/\r?\n/g, '\r');
+  document.addEventListener('copy', (e) => {
+    if (!vt.term || settingsFocused() || !hasSelection()) return;
+    e.clipboardData?.setData('text/plain', readSelection());
     e.preventDefault();
-    send(decMode(2004) ? `\x1b[200~${text}\x1b[201~` : text);
+  });
+  document.addEventListener('paste', (e) => {
+    if (!vt.term || settingsFocused()) return;
+    e.preventDefault();
+    pasteText(e.clipboardData?.getData('text') ?? '');
   });
 
   // Unfocused terminals show a hollow cursor and report focus changes under DEC mode 1004.
@@ -147,6 +188,36 @@ export function installInput() {
   }
   // Cmd/Ctrl+click opens links even when the app owns the mouse, like Ghostty.
   let linkClick = false;
+  let selecting = false;
+  let autoscrollDir: AutoscrollDir = 'NONE';
+  let autoscrollTimer: ReturnType<typeof setInterval> | undefined;
+  let lastDrag = { col: 0, row: 0, relX: 0, relY: 0, alt: false };
+
+  const stopAutoscroll = () => {
+    autoscrollDir = 'NONE';
+    if (autoscrollTimer !== undefined) {
+      clearInterval(autoscrollTimer);
+      autoscrollTimer = undefined;
+    }
+  };
+
+  const setAutoscroll = (dir: AutoscrollDir) => {
+    if (dir === autoscrollDir) return;
+    stopAutoscroll();
+    autoscrollDir = dir;
+    if (dir === 'NONE') return;
+    autoscrollTimer = setInterval(() => {
+      if (!selecting || !vt.term) { stopAutoscroll(); return; }
+      selectionEvent('AUTOSCROLL_TICK', lastDrag.col, lastDrag.row, lastDrag.relX, lastDrag.relY, performance.now(), lastDrag.alt);
+      schedule();
+    }, 60);
+  };
+
+  const relPos = (e: MouseEvent): [number, number] => {
+    const r = termEl.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+
   termEl.addEventListener('pointerdown', (e) => {
     linkClick = false;
     if (vt.term && linkMod(e) && e.button === 0) {
@@ -158,17 +229,44 @@ export function installInput() {
         return;
       }
     }
-    if (!reportingMouse(e)) return;
+    if (reportingMouse(e)) {
+      e.preventDefault();
+      focusInput();
+      termEl.setPointerCapture(e.pointerId);
+      send(encodeMouse(e, 'PRESS', MOUSE_BUTTONS[e.button]));
+      return;
+    }
+    if (!vt.term || e.button !== 0) return;
     e.preventDefault();
     focusInput();
+    const [col, row] = cellAt(e);
+    if (e.shiftKey && !termGet('MOUSE_TRACKING', 1) && extendSelection(col, row)) {
+      schedule();
+      return;
+    }
+    const [relX, relY] = relPos(e);
+    selecting = true;
+    lastDrag = { col, row, relX, relY, alt: e.altKey };
     termEl.setPointerCapture(e.pointerId);
-    send(encodeMouse(e, 'PRESS', MOUSE_BUTTONS[e.button]));
+    selectionEvent('PRESS', col, row, relX, relY, e.timeStamp, e.altKey);
+    schedule();
   });
+  const finishSelection = (e: PointerEvent) => {
+    if (!selecting) return;
+    stopAutoscroll();
+    selecting = false;
+    const [col, row] = cellAt(e);
+    const [relX, relY] = relPos(e);
+    selectionEvent('RELEASE', col, row, relX, relY, e.timeStamp, e.altKey);
+    schedule();
+  };
   termEl.addEventListener('pointerup', (e) => {
     if (linkClick) { linkClick = false; return; }
+    if (selecting) { finishSelection(e); return; }
     if (reportingMouse(e)) send(encodeMouse(e, 'RELEASE', MOUSE_BUTTONS[e.button]));
-    else if (!getSelection()?.toString()) focusInput();
+    else focusInput();
   });
+  termEl.addEventListener('pointercancel', finishSelection);
   let hoverCell = '';
   const clearHover = () => {
     if (!hover.match) return;
@@ -192,6 +290,15 @@ export function installInput() {
     return true;
   };
   termEl.addEventListener('pointermove', (e) => {
+    if (selecting) {
+      const [col, row] = cellAt(e);
+      const [relX, relY] = relPos(e);
+      lastDrag = { col, row, relX, relY, alt: e.altKey };
+      const { autoscroll } = selectionEvent('DRAG', col, row, relX, relY, e.timeStamp, e.altKey);
+      setAutoscroll(autoscroll);
+      schedule();
+      return;
+    }
     const cell = vt.term && linkMod(e) && !e.buttons ? cellAt(e).join() : '';
     if (cell !== hoverCell) {
       hoverCell = cell;

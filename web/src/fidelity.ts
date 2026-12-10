@@ -62,6 +62,38 @@ export function pwdTitle(path: string): string {
   return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
+export type ProgressState = 'remove' | 'set' | 'error' | 'indeterminate' | 'pause';
+
+export interface ProgressView {
+  visible: boolean;
+  mode: ProgressState;
+  pct: number;
+}
+
+/** Normalizes an OSC 9;4 progress report into clamped visual bar state. */
+export function normalizeProgress(state: ProgressState, progress: number): ProgressView {
+  if (state === 'remove') return { visible: false, mode: 'remove', pct: 0 };
+  if (state === 'indeterminate') return { visible: true, mode: 'indeterminate', pct: 100 };
+  const clamped = progress >= 0 ? Math.min(100, Math.max(0, progress)) : (state === 'set' ? 0 : 100);
+  return { visible: true, mode: state, pct: clamped };
+}
+
+/** Composes the browser tab title from explicit OSC 0/2 title, OSC 7 pwd, fallback, and unread bell/notification badge. */
+export function formatTabTitle(title: string, pwd: string, fallback: string, unread = false): string {
+  const base = title || pwdTitle(pwd) || fallback;
+  return unread ? `• ${base}` : base;
+}
+
+/** Inline SVG favicon data URI; shows a subtle badge dot when `badge` is true. */
+export function faviconHref(bg: string, fg: string, accent: string, badge: boolean): string {
+  const dot = badge ? `<circle cx="13" cy="3" r="3" fill="${accent}"/>` : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">`
+    + `<rect width="16" height="16" rx="3" fill="${bg}"/>`
+    + `<path d="M3.5 5l3.5 3-3.5 3M8.5 11h4" fill="none" stroke="${fg}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `${dot}</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 /** Restricts link opening to safe navigation protocols (blocks e.g. `javascript:` from untrusted OSC 8). */
 export function isSafeLinkUrl(url: string): boolean {
   try {

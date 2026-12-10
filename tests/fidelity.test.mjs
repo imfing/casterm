@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   dimHex,
+  faviconHref,
   findUrlInLine,
+  formatTabTitle,
   isLightColor,
   isSafeLinkUrl,
+  normalizeProgress,
   parseOsc7Pwd,
   pwdTitle,
 } from '../web/src/fidelity.ts';
@@ -86,4 +89,29 @@ test('findUrlInLine spans soft-wrapped URLs across multiple rows', () => {
       [4, [0, 16]],
     ],
   );
+});
+
+test('normalizeProgress clamps and maps all OSC 9;4 progress states', () => {
+  assert.deepEqual(normalizeProgress('remove', 50), { visible: false, mode: 'remove', pct: 0 });
+  assert.deepEqual(normalizeProgress('set', 42), { visible: true, mode: 'set', pct: 42 });
+  assert.deepEqual(normalizeProgress('set', 150), { visible: true, mode: 'set', pct: 100 });
+  assert.deepEqual(normalizeProgress('set', -1), { visible: true, mode: 'set', pct: 0 });
+  assert.deepEqual(normalizeProgress('indeterminate', -1), { visible: true, mode: 'indeterminate', pct: 100 });
+  assert.deepEqual(normalizeProgress('error', -1), { visible: true, mode: 'error', pct: 100 });
+  assert.deepEqual(normalizeProgress('error', 75), { visible: true, mode: 'error', pct: 75 });
+  assert.deepEqual(normalizeProgress('pause', 30), { visible: true, mode: 'pause', pct: 30 });
+  assert.deepEqual(normalizeProgress('pause', -1), { visible: true, mode: 'pause', pct: 100 });
+});
+
+test('formatTabTitle and faviconHref reflect title, pwd, and unread bell/notification badge', () => {
+  assert.equal(formatTabTitle('vim', '/Users/alice/app', 'casterm', false), 'vim');
+  assert.equal(formatTabTitle('', '/Users/alice/app', 'casterm', false), 'app');
+  assert.equal(formatTabTitle('', '', 'casterm', false), 'casterm');
+  assert.equal(formatTabTitle('', '/Users/alice/app', 'casterm', true), '• app');
+
+  const plain = decodeURIComponent(faviconHref('#282c34', '#ffffff', '#61afef', false));
+  const badged = decodeURIComponent(faviconHref('#282c34', '#ffffff', '#61afef', true));
+  assert.ok(plain.startsWith('data:image/svg+xml,<svg'));
+  assert.ok(!plain.includes('<circle'));
+  assert.ok(badged.includes('<circle') && badged.includes('#61afef'));
 });

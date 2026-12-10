@@ -10,6 +10,7 @@ export interface SavedSettings {
   themeColors?: Theme;
   fontSize?: number;
   cursorStyle?: CursorStyle;
+  notifications?: boolean;
 }
 
 export interface SettingsHooks {
@@ -37,6 +38,7 @@ export function loadSettings(): SavedSettings {
     if (typeof raw.cursorStyle === 'string' && CURSOR_STYLES.includes(raw.cursorStyle as CursorStyle)) {
       out.cursorStyle = raw.cursorStyle as CursorStyle;
     }
+    if (raw.notifications === true) out.notifications = true;
     return out;
   } catch {
     return {};
@@ -45,7 +47,7 @@ export function loadSettings(): SavedSettings {
 
 function saveSettings(s: SavedSettings) {
   try {
-    if (s.theme || s.fontSize !== undefined || s.cursorStyle) localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+    if (s.theme || s.fontSize !== undefined || s.cursorStyle || s.notifications) localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
     else localStorage.removeItem(SETTINGS_KEY);
   } catch {
     // storage disabled
@@ -57,6 +59,7 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
   const themeSelect = settingsEl.elements.namedItem('theme') as HTMLSelectElement;
   const fontInput = settingsEl.elements.namedItem('fontSize') as HTMLInputElement;
   const cursorSelect = settingsEl.elements.namedItem('cursorStyle') as HTMLSelectElement;
+  const notifSelect = settingsEl.elements.namedItem('notifications') as HTMLSelectElement;
   const resetBtn = settingsEl.querySelector<HTMLButtonElement>('[data-action="reset"]')!;
   const closeBtn = settingsEl.querySelector<HTMLButtonElement>('[data-action="close"]')!;
   fontInput.placeholder = String(hooks.defaultFontSize);
@@ -68,6 +71,8 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
     themeSelect.value = settings.theme ?? '';
     fontInput.value = settings.fontSize !== undefined ? String(settings.fontSize) : '';
     cursorSelect.value = settings.cursorStyle && settings.cursorStyle !== 'block' ? settings.cursorStyle : '';
+    notifSelect.value = settings.notifications ? 'on' : '';
+    if (typeof Notification === 'undefined') notifSelect.disabled = true;
   };
 
   const populate = async () => {
@@ -105,9 +110,27 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
     const size = Number(fontInput.value);
     const validSize = fontInput.value !== '' && fontInput.checkValidity() && Number.isInteger(size);
     const cursorVal = cursorSelect.value as CursorStyle | '';
+    const wantNotif = notifSelect.value === 'on';
     settings.fontSize = validSize ? size : undefined;
     settings.cursorStyle = cursorVal || undefined;
     settings.theme = themeName;
+    if (wantNotif && !settings.notifications && typeof Notification !== 'undefined') {
+      if (Notification.permission === 'granted') {
+        settings.notifications = true;
+      } else if (Notification.permission === 'denied') {
+        notifSelect.value = '';
+        delete settings.notifications;
+      } else {
+        void Notification.requestPermission().then((perm) => {
+          if (perm === 'granted') settings.notifications = true;
+          else delete settings.notifications;
+          saveSettings(settings);
+          sync();
+        });
+      }
+    } else if (!wantNotif) {
+      delete settings.notifications;
+    }
     if (!themeName) {
       delete settings.themeColors;
       saveSettings(settings);
@@ -138,6 +161,7 @@ export function installSettings(settings: SavedSettings, hooks: SettingsHooks) {
     delete settings.themeColors;
     delete settings.fontSize;
     delete settings.cursorStyle;
+    delete settings.notifications;
     saveSettings(settings);
     sync();
     hooks.onChange(settings);
