@@ -102,8 +102,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo publish --dry-run
         run: cargo publish --dry-run --locked
-      - name: Packaged size
-        run: ls -l target/package/*.crate
 
   release:
     needs: [meta, build, publish-dry-run]
