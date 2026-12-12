@@ -1,5 +1,8 @@
 # casterm
 
+[![CI](https://github.com/imfing/casterm/actions/workflows/ci.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/ci.yml)
+[![Release](https://github.com/imfing/casterm/actions/workflows/release.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/release.yml)
+
 Your local shell in a browser tab, rendered directly by [libghostty-vt](https://github.com/ghostty-org/ghostty) (WebAssembly).
 
 One self-contained binary: the Rust server embeds the TypeScript frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono. It binds to `127.0.0.1` by default and guards sessions with a random per-run token.
@@ -14,12 +17,18 @@ Each tab gets a fresh shell in the current directory; closing or reloading the t
 
 ## Install
 
-**From a GitHub release.** Download the archive for your platform from [Releases](https://github.com/imfing/casterm/releases) (`casterm-<version>-<target>.tar.gz`, `.zip` on Windows), then:
+**With Homebrew** (macOS & Linux):
 
 ```sh
-tar -xzf casterm-<version>-<target>.tar.gz
-chmod +x casterm-<version>-<target>/casterm
-mv casterm-<version>-<target>/casterm ~/.local/bin/
+brew install --cask imfing/tap/casterm
+```
+
+**From a GitHub release.** Download the archive for your platform from [Releases](https://github.com/imfing/casterm/releases) (`casterm-<target>.tar.gz`, `.zip` on Windows), then:
+
+```sh
+tar -xzf casterm-<target>.tar.gz casterm
+chmod +x casterm
+mv casterm ~/.local/bin/
 ```
 
 **With Cargo** (Rust 1.88 or newer):

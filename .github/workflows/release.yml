@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Manual runs upload artifacts without creating a release.
+  # Manual runs upload archives without creating a release or updating Homebrew.
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - id: version
         name: Version from Cargo.toml (must match the tag)
         run: |
@@ -32,9 +32,38 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  check:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check frontend bundle and tests
+        run: |
+          npm --prefix web ci
+          npm --prefix web run check
+          npm --prefix web run lint
+          npm --prefix web run build
+          git diff --exit-code -- web/public/app.js
+          node --test tests/*.test.mjs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check Rust formatting, lints, tests, and packaging
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo publish --dry-run --locked
+
   build:
     name: build (${{ matrix.target }})
-    needs: meta
+    needs: [meta, check]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -45,12 +74,13 @@ jobs:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, smoke: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, smoke: false }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, smoke: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, smoke: true }
     env:
-      NAME: casterm-${{ needs.meta.outputs.version }}-${{ matrix.target }}
+      NAME: casterm-${{ matrix.target }}
       TARGET: ${{ matrix.target }}
       EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -64,8 +94,9 @@ jobs:
         if: matrix.smoke
         shell: bash
         run: |
-          "target/$TARGET/release/casterm$EXE" --version
-          "target/$TARGET/release/casterm$EXE" --version | grep -q "^casterm ${{ needs.meta.outputs.version }} ([0-9a-f]\{7,\})$"
+          ver="$("target/$TARGET/release/casterm$EXE" --version)"
+          echo "$ver"
+          echo "$ver" | grep -Eq "^casterm ${{ needs.meta.outputs.version }} \([0-9a-f]{7,}\)$"
       - name: Stage files
         shell: bash
         run: |
@@ -73,59 +104,141 @@ jobs:
           cp "target/$TARGET/release/casterm$EXE" README.md LICENSE "dist/$NAME/"
           cp web/public/LICENSE-ghostty.txt "dist/$NAME/licenses/"
           cp assets/fonts/LICENSE.txt "dist/$NAME/licenses/LICENSE-fonts.txt"
-          ls -lR dist
+          ls -lR "dist/$NAME"
       - name: Package (.tar.gz)
         if: ${{ !contains(matrix.target, 'windows') }}
         shell: bash
         run: |
-          cd dist
-          chmod +x "$NAME/casterm"
+          chmod +x "dist/$NAME/casterm"
           # COPYFILE_DISABLE: no AppleDouble ._ files from macOS tar.
-          COPYFILE_DISABLE=1 tar -czf "$NAME.tar.gz" "$NAME"
+          COPYFILE_DISABLE=1 tar -C "dist/$NAME" -czf "dist/$NAME.tar.gz" casterm README.md LICENSE licenses
       - name: Package (.zip)
         if: ${{ contains(matrix.target, 'windows') }}
         shell: pwsh
-        run: Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
-      - uses: actions/upload-artifact@v4
+        run: Compress-Archive -Path "dist/$env:NAME/*" -DestinationPath "dist/$env:NAME.zip"
+      - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.target }}
+          name: archive-${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
           if-no-files-found: error
-
-  publish-dry-run:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: cargo publish --dry-run
-        run: cargo publish --dry-run --locked
+          retention-days: 1
+          compression-level: 0
 
   release:
-    needs: [meta, build, publish-dry-run]
+    name: Publish release
+    needs: [meta, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download archives
+        uses: actions/download-artifact@v7
         with:
-          pattern: dist-*
+          pattern: archive-*
           path: dist
           merge-multiple: true
-      - name: SHA256SUMS
+      - name: Generate checksums
+        shell: bash
         working-directory: dist
         run: |
-          sha256sum casterm-* > SHA256SUMS
-          cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+          shasum -a 256 casterm-* > checksums.txt
+          cat checksums.txt
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          args=(--verify-tag --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            "${args[@]}" \
+            dist/*.tar.gz \
+            dist/*.zip \
+            dist/checksums.txt
+
+  homebrew:
+    name: Update Homebrew cask
+    needs: [meta, release]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v7
         with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/casterm-*
-            dist/SHA256SUMS
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Render cask
+        shell: bash
+        run: |
+          version="${{ needs.meta.outputs.version }}"
+          sha_darwin_arm="$(shasum -a 256 "dist/casterm-aarch64-apple-darwin.tar.gz" | awk '{print $1}')"
+          sha_darwin_intel="$(shasum -a 256 "dist/casterm-x86_64-apple-darwin.tar.gz" | awk '{print $1}')"
+          sha_linux_arm="$(shasum -a 256 "dist/casterm-aarch64-unknown-linux-musl.tar.gz" | awk '{print $1}')"
+          sha_linux_intel="$(shasum -a 256 "dist/casterm-x86_64-unknown-linux-musl.tar.gz" | awk '{print $1}')"
+          mkdir -p out/Casks
+          cat > out/Casks/casterm.rb <<EOF
+          cask "casterm" do
+            version "${version}"
+
+            on_macos do
+              on_arm do
+                sha256 "${sha_darwin_arm}"
+                url "https://github.com/imfing/casterm/releases/download/v#{version}/casterm-aarch64-apple-darwin.tar.gz"
+              end
+              on_intel do
+                sha256 "${sha_darwin_intel}"
+                url "https://github.com/imfing/casterm/releases/download/v#{version}/casterm-x86_64-apple-darwin.tar.gz"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                sha256 "${sha_linux_arm}"
+                url "https://github.com/imfing/casterm/releases/download/v#{version}/casterm-aarch64-unknown-linux-musl.tar.gz"
+              end
+              on_intel do
+                sha256 "${sha_linux_intel}"
+                url "https://github.com/imfing/casterm/releases/download/v#{version}/casterm-x86_64-unknown-linux-musl.tar.gz"
+              end
+            end
+
+            name "casterm"
+            desc "Run your local shell in a browser tab"
+            homepage "https://github.com/imfing/casterm"
+
+            binary "casterm"
+
+            postflight_steps do
+              on_macos do
+                run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/casterm"]
+              end
+            end
+          end
+          EOF
+          cat out/Casks/casterm.rb
+      - name: Push to homebrew tap
+        shell: bash
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          version="${{ needs.meta.outputs.version }}"
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/imfing/homebrew-tap.git" tap
+          mkdir -p tap/Casks
+          cp out/Casks/casterm.rb tap/Casks/casterm.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/casterm.rb
+          if git diff --cached --quiet; then
+            echo "Cask already up to date"
+          else
+            git commit -m "casterm ${version}"
+            git push
+          fi

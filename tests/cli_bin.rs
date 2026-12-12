@@ -9,6 +9,7 @@ fn bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_casterm"));
     cmd.env_remove("PORT")
         .env_remove("NO_BROWSER")
+        .env_remove("CASTERM_PERSIST")
         .env_remove("CASTERM_HOSTS")
         .env_remove("CASTERM_SHELL")
         .stdin(Stdio::null());
