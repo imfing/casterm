@@ -24,7 +24,7 @@ pub const HELP_TITLE: &str = "\
     before_help = HELP_TITLE,
     override_usage = "casterm [OPTIONS] [-- COMMAND [ARGS]...]",
     max_term_width = 100,
-    after_help = "Env: PORT, NO_BROWSER=1, CASTERM_PERSIST=1, CASTERM_SHELL, CASTERM_HOSTS"
+    after_help = "Env: PORT, NO_BROWSER=1, CASTERM_NO_PERSIST=1, CASTERM_SHELL, CASTERM_HOSTS"
 )]
 pub struct Cli {
     /// Listen address (bare --host means 0.0.0.0)
@@ -46,9 +46,9 @@ pub struct Cli {
     #[arg(long)]
     pub no_browser: bool,
 
-    /// Keep shells alive across reloads and reconnects (also CASTERM_PERSIST=1)
+    /// End shells when the tab closes instead of keeping them alive (also CASTERM_NO_PERSIST=1)
     #[arg(long)]
-    pub persist: bool,
+    pub no_persist: bool,
 
     /// Color theme, Ghostty theme file, or "auto"
     #[arg(long, value_name = "NAME|FILE", long_help = theme_help())]
@@ -87,7 +87,7 @@ impl Cli {
                 .unwrap_or(0),
         };
         let open_browser = !self.no_browser && std::env::var("NO_BROWSER").as_deref() != Ok("1");
-        let persist = self.persist || std::env::var("CASTERM_PERSIST").as_deref() == Ok("1");
+        let persist = !self.no_persist && std::env::var("CASTERM_NO_PERSIST").as_deref() != Ok("1");
         let theme = match &self.theme {
             Some(spec) => ThemeChoice::resolve(spec).context("--theme")?,
             None => ThemeChoice::default(),
@@ -139,10 +139,13 @@ mod tests {
         assert_eq!(cli.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(cli.port, None);
         assert!(!cli.no_browser);
-        assert!(!cli.persist);
+        assert!(!cli.no_persist);
         assert_eq!(cli.font_size, 14);
         assert!(cli.theme.is_none());
         assert!(cli.command.is_empty());
+
+        assert!(parse(&[]).into_config().unwrap().persist);
+        assert!(!parse(&["--no-persist"]).into_config().unwrap().persist);
     }
 
     #[test]

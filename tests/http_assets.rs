@@ -58,7 +58,7 @@ fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 #[tokio::test]
 async fn index_injects_config_and_security_headers() {
-    let server = start(&["--theme", "auto", "--font-size", "16", "--persist"]).await;
+    let server = start(&["--theme", "auto", "--font-size", "16"]).await;
     let (status, head, body) = http_get(&server, "/", &[]).await;
     let body = String::from_utf8(body).unwrap();
 
@@ -104,6 +104,16 @@ async fn index_injects_config_and_security_headers() {
     assert_eq!(s, 404);
 
     stop(server).await;
+
+    let ephemeral = start(&["--no-persist"]).await;
+    let (status, _, body) = http_get(&ephemeral, "/", &[]).await;
+    assert_eq!(status, 200);
+    assert!(
+        !String::from_utf8(body)
+            .unwrap()
+            .contains("\"persist\":true")
+    );
+    stop(ephemeral).await;
 }
 
 #[tokio::test]

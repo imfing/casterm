@@ -1,4 +1,5 @@
-//! Opt-in persistent PTY sessions with bounded replay ring buffer for `--persist`.
+//! Persistent PTY sessions with bounded replay ring buffer (enabled by default;
+//! disable with `--no-persist`).
 //!
 //! Each persistent session owns a background task that continuously drains the PTY
 //! into a bounded ring buffer and fans out live output to attached WebSocket clients.
@@ -14,6 +15,7 @@ use bytes::{Bytes, BytesMut};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::log;
 use crate::pty::{PtySession, ShellSpec, WinSize};
 
 pub const REPLAY_MAX_BYTES: usize = 256 * 1024;
@@ -290,7 +292,7 @@ impl SessionStore {
             let mut map = self.sessions.lock().unwrap();
             map.retain(|sid, s| {
                 if s.is_expired() {
-                    eprintln!("casterm: session {sid} expired");
+                    log::dim("expire", format_args!("{sid}"));
                     false
                 } else {
                     true
@@ -374,7 +376,11 @@ async fn pump_session(
         if let Some(code) = exit_code
             && output_done
         {
-            eprintln!("casterm: session {id} exited (code={code})");
+            if code == 0 {
+                log::dim("exit", format_args!("{id} (code={code})"));
+            } else {
+                log::warn("exit", format_args!("{id} (code={code})"));
+            }
             let mut st = state.lock().unwrap();
             st.exited = true;
             st.exited_at = Some(Instant::now());

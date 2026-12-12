@@ -2,6 +2,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use casterm::cli::Cli;
+use casterm::log;
 use clap::Parser as _;
 
 /// Bound runtime shutdown; PTY threads are independent of tokio.
@@ -11,7 +12,7 @@ fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("casterm: error: cannot start the async runtime: {e}");
+            log::error("error", format_args!("cannot start the async runtime: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -25,7 +26,7 @@ async fn run() -> ExitCode {
     let config = match cli.into_config() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("casterm: error: {e:#}");
+            log::error("error", format_args!("{e:#}"));
             return ExitCode::from(2);
         }
     };
@@ -36,28 +37,37 @@ async fn run() -> ExitCode {
     let server = match casterm::run(config).await {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("casterm: error: {e:#}");
+            log::error("error", format_args!("{e:#}"));
             return ExitCode::FAILURE;
         }
     };
 
     if !host.is_loopback() {
-        eprintln!(
-            "casterm: warning: listening on {host}:{} (Host allowlist skipped; the token is the only gate)",
-            server.addr.port()
+        log::warn(
+            "warn",
+            format_args!(
+                "listening on {host}:{} (Host allowlist skipped; token is the only gate)",
+                server.addr.port()
+            ),
         );
     }
 
-    let mode = if persist { ", persist" } else { "" };
+    let mode = if !persist { ", no-persist" } else { "" };
     println!("{}", server.url);
-    eprintln!(
-        "casterm: shell {} in {} (TERM={}{mode}; Ctrl+C to stop)",
-        server.shell.display_command(),
-        server.shell.cwd.display(),
-        casterm::pty::TERM
+    log::info(
+        "shell",
+        format_args!(
+            "{} in {} (TERM={}{mode}; Ctrl+C to stop)",
+            server.shell.display_command(),
+            server.shell.cwd.display(),
+            casterm::pty::TERM
+        ),
     );
     if open_browser && let Err(e) = open::that_detached(&server.url) {
-        eprintln!("casterm: could not open browser ({e}); open the URL above manually");
+        log::warn(
+            "warn",
+            format_args!("could not open browser ({e}); open the URL above manually"),
+        );
     }
 
     let handle = server.shutdown_handle();
@@ -72,7 +82,7 @@ async fn run() -> ExitCode {
     match server.wait().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("casterm: error: {e:#}");
+            log::error("error", format_args!("{e:#}"));
             ExitCode::FAILURE
         }
     }

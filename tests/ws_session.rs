@@ -158,14 +158,11 @@ async fn ws_cwd_and_pixel_params_start_shell_in_requested_dir() {
 #[cfg(unix)]
 #[tokio::test]
 async fn persist_reattaches_with_replay_incremental_and_multi_client() {
-    let server = start_with(
-        &["--persist"],
-        &[
-            "sh",
-            "-c",
-            "stty -echo; echo first-line; read a; echo got-a:$a; read b; echo got-b:$b",
-        ],
-    )
+    let server = start(&[
+        "sh",
+        "-c",
+        "stty -echo; echo first-line; read a; echo got-a:$a; read b; echo got-b:$b",
+    ])
     .await;
 
     // 1. First client attaches, reads initial output, then detaches.
@@ -244,14 +241,11 @@ async fn persist_reattaches_with_replay_incremental_and_multi_client() {
 #[cfg(unix)]
 #[tokio::test]
 async fn persist_delivers_final_output_if_shell_exits_while_detached() {
-    let server = start_with(
-        &["--persist"],
-        &[
-            "sh",
-            "-c",
-            "echo started; sleep 0.25; echo finished-while-away",
-        ],
-    )
+    let server = start(&[
+        "sh",
+        "-c",
+        "echo started; sleep 0.25; echo finished-while-away",
+    ])
     .await;
 
     let mut c1 = connect_query(&server, "cols=80&rows=24&s=job").await;
@@ -287,6 +281,33 @@ async fn persist_delivers_final_output_if_shell_exits_while_detached() {
     let mut c3 = connect_query(&server, "cols=80&rows=24&s=job").await;
     let mut out3 = Vec::new();
     read_until(&mut c3, &mut out3, "started").await;
+
+    server.shutdown();
+    timeout(DEADLINE, server.wait()).await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_persist_ends_session_on_disconnect() {
+    let server = start_with(
+        &["--no-persist"],
+        &["sh", "-c", "stty -echo; echo pid=$$; read _"],
+    )
+    .await;
+
+    let mut c1 = connect_query(&server, "cols=80&rows=24&s=ephem").await;
+    let mut out1 = Vec::new();
+    read_until(&mut c1, &mut out1, "pid=").await;
+    drop(c1);
+
+    // Reconnecting with the same `s` ID spawns a fresh process rather than reattaching.
+    let mut c2 = connect_query(&server, "cols=80&rows=24&s=ephem").await;
+    let mut out2 = Vec::new();
+    read_until(&mut c2, &mut out2, "pid=").await;
+    assert_ne!(
+        String::from_utf8_lossy(&out1).trim(),
+        String::from_utf8_lossy(&out2).trim()
+    );
 
     server.shutdown();
     timeout(DEADLINE, server.wait()).await.unwrap().unwrap();

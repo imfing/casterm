@@ -1,6 +1,7 @@
 //! casterm: serve a local shell to a browser tab, rendered by libghostty-vt (wasm).
 
 pub mod cli;
+pub mod log;
 pub mod pty;
 pub mod server;
 pub mod session;

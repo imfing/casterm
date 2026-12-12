@@ -36,6 +36,7 @@ use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::cli::display_host;
+use crate::log;
 use crate::pty::{PtySession, ShellSpec, WinSize};
 use crate::session::{AttachedSession, SessionEvent, SessionStore, valid_session_id};
 use crate::themes::{self, ThemeChoice};
@@ -363,7 +364,7 @@ async fn auth(
         return StatusCode::FORBIDDEN.into_response();
     }
     if !bool::from(token.as_bytes().ct_eq(app.token.as_bytes())) {
-        eprintln!("casterm: auth rejected (invalid token)");
+        log::warn("auth", format_args!("rejected (invalid token)"));
         return (
             StatusCode::FORBIDDEN,
             [(header::CACHE_CONTROL, "no-store")],
@@ -623,17 +624,17 @@ async fn run_session(
         .context("spawn task panicked")??;
 
     let id = app.next_session.fetch_add(1, Ordering::Relaxed) + 1;
-    eprintln!(
-        "casterm: session #{id} opened ({}x{})",
-        size.cols, size.rows
+    log::info(
+        "session",
+        format_args!("#{id} opened ({}x{})", size.cols, size.rows),
     );
 
     let mut shutdown = app.shutdown_signal();
     let outcome = session_loop(sock, &mut pty, &mut shutdown).await;
     match outcome {
-        Outcome::Exited(code) => eprintln!("casterm: session #{id} closed (exited, code={code})"),
-        Outcome::ClientGone => eprintln!("casterm: session #{id} closed (client disconnected)"),
-        Outcome::Shutdown => eprintln!("casterm: session #{id} closed (shutdown)"),
+        Outcome::Exited(code) => log::dim("close", format_args!("#{id} (exited, code={code})")),
+        Outcome::ClientGone => log::dim("close", format_args!("#{id} (client disconnected)")),
+        Outcome::Shutdown => log::dim("close", format_args!("#{id} (shutdown)")),
     }
     close_ws(sock, outcome).await;
 
@@ -656,17 +657,20 @@ async fn run_persistent_session(
         .await?;
 
     if !attached.reattached {
-        eprintln!(
-            "casterm: session {sid} created ({}x{})",
-            size.cols, size.rows
+        log::info(
+            "session",
+            format_args!("{sid} created ({}x{})", size.cols, size.rows),
         );
     } else {
-        eprintln!(
-            "casterm: session {sid} attached ({}x{}, clients={}, replay={})",
-            size.cols,
-            size.rows,
-            attached.clients,
-            fmt_bytes(attached.replay.data.len())
+        log::info(
+            "attach",
+            format_args!(
+                "{sid} ({}x{}, clients={}, replay={})",
+                size.cols,
+                size.rows,
+                attached.clients,
+                fmt_bytes(attached.replay.data.len())
+            ),
         );
     }
 
@@ -679,7 +683,7 @@ async fn run_persistent_session(
         Outcome::Exited(_) => app.sessions.remove_if_exited(sid, &session),
         Outcome::ClientGone => {
             let left = session.detach();
-            eprintln!("casterm: session {sid} detached (clients={left})");
+            log::dim("detach", format_args!("{sid} (clients={left})"));
         }
         Outcome::Shutdown => {}
     }

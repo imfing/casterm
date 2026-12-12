@@ -194,7 +194,7 @@ const settingsOpen = installSettings(settings, {
   onClose: focusInput,
 });
 
-// Reloading or closing kills ephemeral shells, so ask first unless --persist is enabled.
+// Reloading or closing kills ephemeral shells (--no-persist), so ask first.
 window.addEventListener('beforeunload', (e) => {
   if (attached() && !cfg?.persist) { e.preventDefault(); e.returnValue = ''; }
 });

@@ -7,14 +7,14 @@ A tiny single-binary utility for casting a local terminal or command to a browse
 
 - Zero setup: one self-contained binary embedding the server, frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono.
 - Faithful terminal rendering via `libghostty-vt`: truecolor, wide characters, Kitty keyboard, SGR mouse, VT selection, OSC 52 clipboard, OSC 8 links, OSC 9;4 progress bars, and notifications.
-- Ephemeral by default, or pass `--persist` to keep sessions alive across reloads, dropped SSH tunnels, and multi-tab attaches (with a 256 KB replay buffer).
+- Persistent sessions by default with a 256 KB replay buffer, so reloads, dropped SSH tunnels, or a second tab on the same `/?s=<id>` URL reattach seamlessly (`--no-persist` to end shells on tab close).
 - Follows your browser's light/dark theme automatically, with 22 built-in palettes, Ghostty theme file support, and an in-browser settings panel.
 - Safe local defaults: binds to `127.0.0.1`, gates access with a per-run random token, and enforces `Host`, `Origin`, and port-scoped `HttpOnly; SameSite=Strict` cookies.
 
 ```console
 $ casterm
 http://127.0.0.1:54321/auth/aB3d...
-casterm: shell /bin/zsh in /Users/you/project (TERM=xterm-256color; Ctrl+C to stop)
+  shell    /bin/zsh in /Users/you/project (TERM=xterm-256color; Ctrl+C to stop)
 ```
 
 ## Installation
@@ -32,12 +32,12 @@ Prebuilt binaries for macOS, Linux, and Windows are available from the
 
 ## Usage
 
-Each browser tab gets a fresh login shell in the current directory; closing or reloading the tab ends it unless `--persist` is enabled.
+Each new tab starts a shell in the current directory and assigns it a `/?s=<id>` URL. Sessions stay alive across reloads and reconnects until you `exit` the shell or stop `casterm` with `Ctrl+C` (pass `--no-persist` to kill shells when a tab closes).
 
 ```sh
 casterm                        # cast a login shell to a browser tab
 casterm -- htop                # cast a single command or TUI (e.g. monitoring, demos)
-casterm --persist              # keep sessions alive across reloads and reconnects
+casterm --no-persist           # end shells when the tab closes
 casterm --port 3000            # fixed port
 casterm --host                 # listen on 0.0.0.0 (e.g. container port mapping)
 casterm --no-browser           # print the URL without opening a browser
@@ -61,7 +61,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 -H, --host [ADDR]       Listen address (default: 127.0.0.1; bare --host means 0.0.0.0)
 -p, --port <PORT>       Listen port (default: $PORT, else a random free port)
     --no-browser        Do not open the browser automatically (also NO_BROWSER=1)
-    --persist           Keep shells alive across reloads/reconnects (also CASTERM_PERSIST=1)
+    --no-persist        End shells when the tab closes (also CASTERM_NO_PERSIST=1)
     --theme <NAME|FILE> Built-in theme, Ghostty theme file, "auto", or "light:NAME,dark:NAME"
     --font-size <PX>    Font size in CSS pixels, 4-200 (default: 14)
 -h, --help              Print help (--help lists all built-in themes)
@@ -72,7 +72,7 @@ Environment variables:
 
 - `PORT` — default listen port when `--port` is omitted.
 - `NO_BROWSER=1` — skip opening the browser automatically.
-- `CASTERM_PERSIST=1` — enable `--persist` by default.
+- `CASTERM_NO_PERSIST=1` — disable persistent sessions by default.
 - `CASTERM_SHELL` — shell to spawn when no `COMMAND` is given (defaults to the account login shell).
 - `CASTERM_HOSTS` — comma-separated extra allowed `Host` header values (e.g. behind a reverse proxy).
 
@@ -100,7 +100,7 @@ You can override a tab's theme in the query string (`/?theme=dracula`, `/?theme=
 
 1. Binary frames carry raw PTY bytes in both directions.
 2. Client text frames `"<COLS> <ROWS>"` or `"<COLS> <ROWS> <PXW> <PXH>"` resize the PTY.
-3. Under `--persist`, server text frames `"replay <OFFSET> <RESET>"` and `"live"` bracket replayed output so the client suppresses side effects during replay and resumes cleanly at `<OFFSET>`.
+3. For persistent sessions (default, keyed by `s=<ID>`), server text frames `"replay <OFFSET> <RESET>"` and `"live"` bracket replayed output so the client suppresses side effects during replay and resumes cleanly at `<OFFSET>`.
 
 </details>
 
