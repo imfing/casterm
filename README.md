@@ -1,9 +1,20 @@
-# casterm
+<h1 align="center">
+  <img src="assets/logo.svg" width="96" alt="casterm"/><br/>
+  casterm
+</h1>
 
-[![CI](https://github.com/imfing/casterm/actions/workflows/ci.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/ci.yml)
-[![Release](https://github.com/imfing/casterm/actions/workflows/release.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/release.yml)
+<p align="center">
+  <a href="https://github.com/imfing/casterm/releases/latest"><img src="https://img.shields.io/github/v/release/imfing/casterm?display_name=tag" alt="Latest release"/></a>
+  <a href="https://github.com/imfing/casterm/actions/workflows/ci.yml"><img src="https://github.com/imfing/casterm/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/imfing/casterm" alt="License"/></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="Platform: macOS, Linux, Windows"/>
+</p>
 
-A tiny single-binary utility for casting a local terminal or command to a browser tab, rendered by [libghostty-vt](https://github.com/ghostty-org/ghostty) (WebAssembly). Handy when you want to keep an eye on a job or TUI alongside your browser tabs, demo a CLI in a browser window, or pop open a quick shell on a remote host over SSH.
+<p align="center">
+  A tiny single-binary utility for casting a local terminal or command to a browser tab, rendered by <a href="https://github.com/ghostty-org/ghostty">libghostty-vt</a> (WebAssembly).
+</p>
+
+Handy when you want to keep an eye on a job or TUI alongside your browser tabs, demo a CLI in a browser window, or pop open a quick shell on a remote host over SSH.
 
 - Zero setup: one self-contained binary embedding the server, frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono.
 - Faithful terminal rendering via `libghostty-vt`: truecolor, wide characters, Kitty keyboard, SGR mouse, VT selection, OSC 52 clipboard, OSC 8 links, OSC 9;4 progress bars, and notifications.

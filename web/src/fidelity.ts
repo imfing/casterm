@@ -84,12 +84,14 @@ export function formatTabTitle(title: string, pwd: string, fallback: string, unr
   return unread ? `• ${base}` : base;
 }
 
-/** Inline SVG favicon data URI; shows a subtle badge dot when `badge` is true. */
+/** Inline SVG favicon data URI (Cast + `>_` mark); shows a subtle badge dot when `badge` is true. */
 export function faviconHref(bg: string, fg: string, accent: string, badge: boolean): string {
   const dot = badge ? `<circle cx="13" cy="3" r="3" fill="${accent}"/>` : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">`
-    + `<rect width="16" height="16" rx="3" fill="${bg}"/>`
-    + `<path d="M3.5 5l3.5 3-3.5 3M8.5 11h4" fill="none" stroke="${fg}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">`
+    + `<rect width="16" height="16" rx="3.5" fill="${bg}"/>`
+    + `<path d="M2.5 7V5a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 5v6a1.5 1.5 0 0 1-1.5 1.5H9M6.8 5.6l2 1.65-2 1.65" stroke="${fg}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<path d="M2.5 9a3.5 3.5 0 0 1 3.5 3.5M9.7 8.9h2" stroke="${accent}" stroke-width="1.35" stroke-linecap="round"/>`
+    + `<path d="M2.8 12.2h.01" stroke="${accent}" stroke-width="2" stroke-linecap="round"/>`
     + `${dot}</svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
