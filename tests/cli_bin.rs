@@ -8,7 +8,7 @@ use std::time::Duration;
 fn bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_casterm"));
     cmd.env_remove("PORT")
-        .env_remove("NO_BROWSER")
+        .env_remove("CASTERM_NO_BROWSER")
         .env_remove("CASTERM_NO_PERSIST")
         .env_remove("CASTERM_HOSTS")
         .env_remove("CASTERM_SHELL")
@@ -91,7 +91,7 @@ fn prints_auth_url_on_free_port() {
 #[test]
 fn env_port_and_no_browser_work() {
     let mut cmd = bin();
-    cmd.env("NO_BROWSER", "1").env("PORT", "0");
+    cmd.env("CASTERM_NO_BROWSER", "1").env("PORT", "0");
     let url = first_line(cmd);
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
     assert!(url.contains("/auth/"), "{url}");

@@ -59,7 +59,7 @@ casterm --font-size 16         # font size in CSS pixels
 ### Remote host (SSH forwarding)
 
 ```sh
-ssh <host> 'NO_BROWSER=1 nohup casterm --port 3000 > ~/casterm.log 2>&1 &'
+ssh <host> 'CASTERM_NO_BROWSER=1 nohup casterm --port 3000 > ~/casterm.log 2>&1 &'
 ssh <host> 'head -1 ~/casterm.log'          # prints /auth/<token> URL
 ssh -N -L 9000:127.0.0.1:3000 <host>        # open http://127.0.0.1:9000/auth/<token>
 ```
@@ -71,7 +71,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 
 -H, --host [ADDR]       Listen address (default: 127.0.0.1; bare --host means 0.0.0.0)
 -p, --port <PORT>       Listen port (default: $PORT, else a random free port)
-    --no-browser        Do not open the browser automatically (also NO_BROWSER=1)
+    --no-browser        Do not open the browser automatically (also CASTERM_NO_BROWSER=1)
     --no-persist        End shells when the tab closes (also CASTERM_NO_PERSIST=1)
     --theme <NAME|FILE> Built-in theme, Ghostty theme file, "auto", or "light:NAME,dark:NAME"
     --font-size <PX>    Font size in CSS pixels, 4-200 (default: 14)
@@ -82,7 +82,7 @@ casterm [OPTIONS] [-- COMMAND [ARGS]...]
 Environment variables:
 
 - `PORT` — default listen port when `--port` is omitted.
-- `NO_BROWSER=1` — skip opening the browser automatically.
+- `CASTERM_NO_BROWSER=1` — skip opening the browser automatically.
 - `CASTERM_NO_PERSIST=1` — disable persistent sessions by default.
 - `CASTERM_SHELL` — shell to spawn when no `COMMAND` is given (defaults to the account login shell).
 - `CASTERM_HOSTS` — comma-separated extra allowed `Host` header values (e.g. behind a reverse proxy).

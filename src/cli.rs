@@ -24,7 +24,7 @@ pub const HELP_TITLE: &str = "\
     before_help = HELP_TITLE,
     override_usage = "casterm [OPTIONS] [-- COMMAND [ARGS]...]",
     max_term_width = 100,
-    after_help = "Env: PORT, NO_BROWSER=1, CASTERM_NO_PERSIST=1, CASTERM_SHELL, CASTERM_HOSTS"
+    after_help = "Env: PORT, CASTERM_NO_BROWSER=1, CASTERM_NO_PERSIST=1, CASTERM_SHELL, CASTERM_HOSTS"
 )]
 pub struct Cli {
     /// Listen address (bare --host means 0.0.0.0)
@@ -42,7 +42,7 @@ pub struct Cli {
     #[arg(short, long, value_name = "PORT")]
     pub port: Option<u16>,
 
-    /// Do not open the browser automatically (also NO_BROWSER=1)
+    /// Do not open the browser automatically (also CASTERM_NO_BROWSER=1)
     #[arg(long)]
     pub no_browser: bool,
 
@@ -86,7 +86,8 @@ impl Cli {
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(0),
         };
-        let open_browser = !self.no_browser && std::env::var("NO_BROWSER").as_deref() != Ok("1");
+        let open_browser =
+            !self.no_browser && std::env::var("CASTERM_NO_BROWSER").as_deref() != Ok("1");
         let persist = !self.no_persist && std::env::var("CASTERM_NO_PERSIST").as_deref() != Ok("1");
         let theme = match &self.theme {
             Some(spec) => ThemeChoice::resolve(spec).context("--theme")?,
