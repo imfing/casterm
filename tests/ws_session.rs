@@ -2,13 +2,10 @@
 
 use std::time::Duration;
 
-#[cfg(unix)]
 use bytes::Bytes;
 use casterm::cli::Cli;
 use clap::Parser as _;
-#[cfg(unix)]
-use futures_util::SinkExt as _;
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -59,11 +56,24 @@ async fn connect(server: &casterm::Server, cols: u16, rows: u16) -> Ws {
     connect_query(server, &format!("cols={cols}&rows={rows}")).await
 }
 
+/// Windows ConPTY sends DSR (`ESC [ 6 n`) on startup and waits for a CPR reply
+/// before flushing child output; in production `libghostty-vt` answers automatically.
+async fn reply_if_dsr(ws: &mut Ws, chunk: &[u8]) {
+    if chunk.windows(4).any(|w| w == b"\x1b[6n") {
+        let _ = ws
+            .send(Message::Binary(Bytes::from_static(b"\x1b[1;1R")))
+            .await;
+    }
+}
+
 async fn read_until(ws: &mut Ws, buf: &mut Vec<u8>, needle: &str) {
     timeout(DEADLINE, async {
         while !String::from_utf8_lossy(buf).contains(needle) {
             match ws.next().await {
-                Some(Ok(Message::Binary(b))) => buf.extend_from_slice(&b),
+                Some(Ok(Message::Binary(b))) => {
+                    reply_if_dsr(ws, &b).await;
+                    buf.extend_from_slice(&b);
+                }
                 Some(Ok(Message::Close(_))) | None => break,
                 Some(Ok(_)) => {}
                 Some(Err(e)) => panic!("ws error: {e}"),
@@ -88,7 +98,10 @@ async fn output_and_clean_exit() {
     timeout(DEADLINE, async {
         while let Some(msg) = ws.next().await {
             match msg.unwrap() {
-                Message::Binary(b) => out.extend_from_slice(&b),
+                Message::Binary(b) => {
+                    reply_if_dsr(&mut ws, &b).await;
+                    out.extend_from_slice(&b);
+                }
                 Message::Close(Some(cf)) => {
                     close_code = Some(u16::from(cf.code));
                     break;
