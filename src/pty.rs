@@ -430,11 +430,12 @@ fn build_command(spec: &ShellSpec) -> CommandBuilder {
     let mut cmd = if !spec.command.is_empty() {
         CommandBuilder::from_argv(spec.command.clone())
     } else {
-        let mut c = CommandBuilder::new(&spec.shell);
-        #[cfg(unix)]
-        c.arg("-l");
-        c
+        CommandBuilder::new(&spec.shell)
     };
+    #[cfg(unix)]
+    if spec.command.is_empty() {
+        cmd.arg("-l");
+    }
     cmd.cwd(&spec.cwd);
     cmd.env("TERM", TERM);
     cmd.env("COLORTERM", "truecolor");
