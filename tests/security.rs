@@ -1,5 +1,6 @@
 //! Host/Origin, `/auth/{token}`, and WebSocket cookie/size security tests.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use casterm::cli::Cli;
@@ -24,7 +25,16 @@ async fn stop(server: casterm::Server) {
 }
 
 async fn raw_get(server: &casterm::Server, path: &str, host: &str, extra: &[(&str, &str)]) -> u16 {
-    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    let addr = match server.addr {
+        SocketAddr::V4(a) if a.ip().is_unspecified() => {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, a.port()))
+        }
+        SocketAddr::V6(a) if a.ip().is_unspecified() => {
+            SocketAddr::from((Ipv6Addr::LOCALHOST, a.port()))
+        }
+        other => other,
+    };
+    let mut stream = TcpStream::connect(addr).await.unwrap();
     let has_connection = extra
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("connection"));
