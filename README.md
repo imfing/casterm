@@ -3,9 +3,13 @@
 [![CI](https://github.com/imfing/casterm/actions/workflows/ci.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/ci.yml)
 [![Release](https://github.com/imfing/casterm/actions/workflows/release.yml/badge.svg)](https://github.com/imfing/casterm/actions/workflows/release.yml)
 
-Your local shell in a browser tab, rendered directly by [libghostty-vt](https://github.com/ghostty-org/ghostty) (WebAssembly).
+A tiny single-binary utility for casting a local terminal or command to a browser tab, rendered by [libghostty-vt](https://github.com/ghostty-org/ghostty) (WebAssembly). Handy when you want to keep an eye on a job or TUI alongside your browser tabs, demo a CLI in a browser window, or pop open a quick shell on a remote host over SSH.
 
-One self-contained binary: the Rust server embeds the TypeScript frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono. It binds to `127.0.0.1` by default and guards sessions with a random per-run token.
+- Zero setup: one self-contained binary embedding the server, frontend, `ghostty-vt.wasm`, and Ioskeley Mono Term Nerd Font Mono.
+- Faithful terminal rendering via `libghostty-vt`: truecolor, wide characters, Kitty keyboard, SGR mouse, VT selection, OSC 52 clipboard, OSC 8 links, OSC 9;4 progress bars, and notifications.
+- Ephemeral by default, or pass `--persist` to keep sessions alive across reloads, dropped SSH tunnels, and multi-tab attaches (with a 256 KB replay buffer).
+- Follows your browser's light/dark theme automatically, with 22 built-in palettes, Ghostty theme file support, and an in-browser settings panel.
+- Safe local defaults: binds to `127.0.0.1`, gates access with a per-run random token, and enforces `Host`, `Origin`, and port-scoped `HttpOnly; SameSite=Strict` cookies.
 
 ```console
 $ casterm
@@ -13,94 +17,82 @@ http://127.0.0.1:54321/auth/aB3d...
 casterm: shell /bin/zsh in /Users/you/project (TERM=xterm-256color; Ctrl+C to stop)
 ```
 
-Each tab gets a fresh shell in the current directory; closing or reloading the tab ends it unless `--persist` is enabled (which keeps shells alive in memory with a 256 KB replay buffer so reloads, dropped SSH tunnels, or a second tab on the same `/?s=<id>` URL reattach seamlessly).
-
-## Install
-
-**With Homebrew** (macOS & Linux):
+## Installation
 
 ```sh
+# Homebrew (macOS and Linux)
 brew install --cask imfing/tap/casterm
+
+# Cargo (Rust 1.88+)
+cargo install --git https://github.com/imfing/casterm --locked
 ```
 
-**From a GitHub release.** Download the archive for your platform from [Releases](https://github.com/imfing/casterm/releases) (`casterm-<target>.tar.gz`, `.zip` on Windows), then:
-
-```sh
-tar -xzf casterm-<target>.tar.gz casterm
-chmod +x casterm
-mv casterm ~/.local/bin/
-```
-
-**With Cargo** (Rust 1.88 or newer):
-
-```sh
-cargo install --git https://github.com/imfing/casterm
-```
+Prebuilt binaries for macOS, Linux, and Windows are available from the
+[latest GitHub release](https://github.com/imfing/casterm/releases/latest).
 
 ## Usage
 
+Each browser tab gets a fresh login shell in the current directory; closing or reloading the tab ends it unless `--persist` is enabled.
+
 ```sh
-casterm                        # login shell in a browser tab on a random free port
+casterm                        # cast a login shell to a browser tab
+casterm -- htop                # cast a single command or TUI (e.g. monitoring, demos)
+casterm --persist              # keep sessions alive across reloads and reconnects
 casterm --port 3000            # fixed port
-casterm --host                 # listen on 0.0.0.0 (e.g. behind a container port mapping)
+casterm --host                 # listen on 0.0.0.0 (e.g. container port mapping)
 casterm --no-browser           # print the URL without opening a browser
-casterm --persist              # keep shells alive across reloads and dropped connections
-casterm --theme auto           # follow the browser's light/dark setting
-casterm --theme dracula        # use a built-in theme or Ghostty theme file
+casterm --theme dracula        # built-in theme, Ghostty theme file, or auto
 casterm --font-size 16         # font size in CSS pixels
-casterm -- htop                # run a command instead of the login shell
 ```
-
-### Options
-
-```
-casterm [OPTIONS] [-- COMMAND [ARGS]...]
-```
-
-| Flag | Default | Purpose |
-| --- | --- | --- |
-| `-H, --host [ADDR]` | `127.0.0.1` | Listen address (bare `--host` means `0.0.0.0`) |
-| `-p, --port <PORT>` | `$PORT` or random free port | Listen port |
-| `--no-browser` | off | Do not open the browser automatically |
-| `--persist` | off | Keep shells alive across reloads/reconnects (sessions keyed by `/?s=<id>`) |
-| `--theme <NAME\|FILE>` | `auto` | Built-in theme, Ghostty theme file, `auto`, or `light:NAME,dark:NAME` |
-| `--font-size <PX>` | `14` | Font size in CSS pixels (`4`–`200`) |
-| `[COMMAND]...` | login shell | Command to run instead of the login shell |
-| `-h, --help` | | Print help (`--help` lists all built-in themes) |
-| `-V, --version` | | Print version and git commit |
-
-### Environment variables
-
-| Env var | Default | Purpose |
-| --- | --- | --- |
-| `PORT` | random free port | Default listen port when `--port` is omitted |
-| `NO_BROWSER` | unset | `1` skips opening the browser |
-| `CASTERM_PERSIST` | unset | `1` enables `--persist` by default |
-| `CASTERM_SHELL` | account login shell | Shell to spawn when no `COMMAND` is given |
-| `CASTERM_HOSTS` | none | Comma-separated extra allowed `Host` header values (e.g. reverse proxy) |
 
 ### Remote host (SSH forwarding)
 
 ```sh
 ssh <host> 'NO_BROWSER=1 nohup casterm --port 3000 > ~/casterm.log 2>&1 &'
 ssh <host> 'head -1 ~/casterm.log'          # prints /auth/<token> URL
-ssh -N -L 9000:127.0.0.1:3000 <host>        # then open http://127.0.0.1:9000/auth/<token>
+ssh -N -L 9000:127.0.0.1:3000 <host>        # open http://127.0.0.1:9000/auth/<token>
 ```
 
-## Themes
+## Command reference
 
-By default (`--theme auto`), casterm follows the browser's light/dark scheme (`ghostty-light` / `ghostty`). `--theme` also accepts any of the 22 built-in themes (`ghostty`, `ghostty-light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-day`, `one-dark`, `one-light`, `github-dark`, `github-light`, `github-dark-high-contrast`, `github-light-high-contrast`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest-dark`), a Ghostty theme file path, an installed Ghostty theme name, or `light:NAME,dark:NAME`.
+```console
+casterm [OPTIONS] [-- COMMAND [ARGS]...]
 
-You can also override a tab's theme in the URL query string (e.g. `/?theme=dracula`, `/?theme=auto:catppuccin`, or `/?theme=light:github-light,dark:tokyo-night`), or open the browser settings panel via `/?settings` (or the bottom-right corner) to choose an adaptive system theme pair, fixed theme, font size, cursor style, and notifications per browser.
+-H, --host [ADDR]       Listen address (default: 127.0.0.1; bare --host means 0.0.0.0)
+-p, --port <PORT>       Listen port (default: $PORT, else a random free port)
+    --no-browser        Do not open the browser automatically (also NO_BROWSER=1)
+    --persist           Keep shells alive across reloads/reconnects (also CASTERM_PERSIST=1)
+    --theme <NAME|FILE> Built-in theme, Ghostty theme file, "auto", or "light:NAME,dark:NAME"
+    --font-size <PX>    Font size in CSS pixels, 4-200 (default: 14)
+-h, --help              Print help (--help lists all built-in themes)
+-V, --version           Print version and git commit
+```
+
+Environment variables:
+
+- `PORT` — default listen port when `--port` is omitted.
+- `NO_BROWSER=1` — skip opening the browser automatically.
+- `CASTERM_PERSIST=1` — enable `--persist` by default.
+- `CASTERM_SHELL` — shell to spawn when no `COMMAND` is given (defaults to the account login shell).
+- `CASTERM_HOSTS` — comma-separated extra allowed `Host` header values (e.g. behind a reverse proxy).
+
+## Themes & settings
+
+By default (`--theme auto`), casterm follows the browser's light/dark scheme (`ghostty-light` / `ghostty`). `--theme` accepts any of the 22 built-in themes (`ghostty`, `ghostty-light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `gruvbox-dark`, `gruvbox-light`, `solarized-dark`, `solarized-light`, `tokyo-night`, `tokyo-night-day`, `one-dark`, `one-light`, `github-dark`, `github-light`, `github-dark-high-contrast`, `github-light-high-contrast`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `everforest-dark`), a Ghostty theme file path, an installed Ghostty theme name, or `light:NAME,dark:NAME`.
+
+You can override a tab's theme in the query string (`/?theme=dracula`, `/?theme=auto:catppuccin`, `/?theme=light:github-light,dark:tokyo-night`), or open the settings panel via `/?settings` (or the bottom-right corner) to configure an adaptive theme pair, fixed theme, font size, cursor style, and notifications per browser.
 
 ## Security
 
 - **Loopback by default.** Binds to `127.0.0.1` and enforces a `Host` allowlist (`127.0.0.1`, `localhost`, `*.localhost`, `[::1]`, plus `CASTERM_HOSTS`) to block DNS rebinding.
-- **Per-run session cookie.** Opening `/auth/<token>` verifies the random 128-bit base64url token in constant time, sets a port-scoped `HttpOnly; SameSite=Strict` cookie, and redirects to `/`.
+- **Per-run session cookie.** Opening `/auth/<token>` verifies the random 128-bit base64url token in constant time, sets a port-scoped `HttpOnly; SameSite=Strict` cookie, and redirects (`303`) to `/`.
 - **Origin check.** WebSocket upgrades require a valid session cookie and an `Origin` matching `Host`.
-- **Non-loopback warning.** Passing `--host` (or a non-loopback address) skips the `Host` allowlist, making the token the only gate over plain HTTP; prefer `ssh -L` on untrusted networks.
+- **Non-loopback warning.** Passing `--host` (or any non-loopback address) skips the `Host` allowlist, making the token the only gate over plain HTTP; prefer `ssh -L` on untrusted networks.
 
 ## Protocol
+
+<details>
+<summary>HTTP and WebSocket wire protocol</summary>
 
 `GET /auth/<token>` sets the session cookie and redirects (`303`) to `/`.
 
@@ -110,7 +102,11 @@ You can also override a tab's theme in the URL query string (e.g. `/?theme=dracu
 2. Client text frames `"<COLS> <ROWS>"` or `"<COLS> <ROWS> <PXW> <PXH>"` resize the PTY.
 3. Under `--persist`, server text frames `"replay <OFFSET> <RESET>"` and `"live"` bracket replayed output so the client suppresses side effects during replay and resumes cleanly at `<OFFSET>`.
 
+</details>
+
 ## Development
+
+Requires Rust 1.88+ and Node.js.
 
 ```sh
 make dev            # debug build (reads web/public from disk on reload)
@@ -124,7 +120,7 @@ make fonts          # rebuild assets/fonts/*.woff2
 
 ## License
 
-Apache-2.0. Embedded third-party assets carry their own licenses:
+[Apache License 2.0](LICENSE). Embedded third-party assets carry their own licenses:
 
 - `libghostty-vt` (`ghostty-vt.wasm`): MIT (`web/public/LICENSE-ghostty.txt`)
 - Ioskeley Mono Term Nerd Font Mono: OFL-1.1 / MIT (`assets/fonts/LICENSE.txt`)
